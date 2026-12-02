@@ -65,7 +65,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.gammaerp.android.data.DELIVERY_METHODS
 import com.gammaerp.android.data.KpiMode
 import com.gammaerp.android.data.Sale
 import com.gammaerp.android.data.DeliveryStatus
@@ -645,10 +644,13 @@ private fun SaleDetailSheet(
         SectionCard(title = "Totals") {
             KeyValueRow("Subtotal", money(sale.subtotalCents))
             if (sale.discountCents > 0) KeyValueRow("Discount", "− ${money(sale.discountCents)}")
-            if (sale.chargeCents > 0) KeyValueRow("Extra charge", "+ ${money(sale.chargeCents)}")
+            if (sale.deliveryChargeCents > 0) KeyValueRow("Delivery charge", "+ ${money(sale.deliveryChargeCents)}")
+            if (sale.extraChargeCents > 0) KeyValueRow("Extra charge", "+ ${money(sale.extraChargeCents)}")
+            if (sale.chargeCents > 0) KeyValueRow("Charge", "+ ${money(sale.chargeCents)}")
             KeyValueRow("Total", money(sale.totalCents), emphasize = true)
             KeyValueRow("Advance paid", money(sale.advanceCents))
             KeyValueRow("Cash on delivery", money(sale.codCents))
+            if (sale.payoutRef.isNotBlank()) KeyValueRow("Payout ref", sale.payoutRef)
             if (sale.dueCents > 0) {
                 KeyValueRow(
                     "Left unpaid",
@@ -806,7 +808,7 @@ private fun FiltersSheet(
         Spacer(Modifier.height(14.dp))
         DropdownField(
             label = "Delivery method",
-            options = listOf("") + deliveryMethods.ifEmpty { DELIVERY_METHODS },
+            options = listOf("") + deliveryMethods,
             selected = delivery,
             optionLabel = { if (it.isBlank()) "Any method" else it },
             onSelect = { delivery = it },

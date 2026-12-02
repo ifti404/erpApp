@@ -1,6 +1,7 @@
 package com.gammaerp.android.data
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.gammaerp.android.data.local.LocalStore
@@ -10,6 +11,7 @@ import com.gammaerp.android.data.local.StoreException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -539,8 +541,8 @@ class LocalStoreTest {
 
     @Test
     fun deliveryMethodsCanBeAddedRenamedAndDeleted() = runBlocking {
-        val before = store.deliveryMethods()
-        assertTrue(before.isNotEmpty())
+        // A shop now starts with no partners at all; the setup wizard fills them.
+        assertTrue(store.deliveryMethods().isEmpty())
 
         store.addDeliveryMethod("Paperfly")
         val added = store.deliveryMethods().first { it.name == "Paperfly" }
@@ -594,6 +596,7 @@ class LocalStoreTest {
             customerId = null,
             newCustomer = NewParty(name = "Rahim"),
         )
+        store.addDeliveryMethod("Paperfly")
         store.clearEverything()
 
         assertNull(store.profile())
@@ -601,7 +604,184 @@ class LocalStoreTest {
         assertTrue(store.sales().sales.isEmpty())
         assertTrue(store.customers().isEmpty())
         // Delivery methods survive a data reset so the shop stays usable.
-        assertTrue(store.deliveryMethods().isNotEmpty())
+        assertTrue(store.deliveryMethods().any { it.name == "Paperfly" })
+    }
+
+    @Test
+    fun migrationV7ToV8KeepsTotalsAndAddsZeroExtra() {
+        db.close()
+        context.deleteDatabase(ShopDatabase.NAME)
+        val path = context.getDatabasePath(ShopDatabase.NAME)
+        path.parentFile?.mkdirs()
+        val legacy = SQLiteDatabase.openOrCreateDatabase(path, null)
+        legacy.execSQL(
+            """CREATE TABLE sales (
+                 id TEXT PRIMARY KEY, created_at TEXT NOT NULL, order_no INTEGER,
+                 subtotal_cents INTEGER NOT NULL DEFAULT 0, discount_cents INTEGER NOT NULL DEFAULT 0,
+                 delivery_charge_cents INTEGER NOT NULL DEFAULT 0, charge_cents INTEGER NOT NULL DEFAULT 0,
+                 total_cents INTEGER NOT NULL DEFAULT 0, advance_cents INTEGER NOT NULL DEFAULT 0,
+                 cod_cents INTEGER NOT NULL DEFAULT 0, cost_cents INTEGER NOT NULL DEFAULT 0,
+                 payout_id TEXT, delivery_status TEXT NOT NULL DEFAULT 'PENDING')""",
+        )
+        legacy.execSQL(
+            """CREATE TABLE courier_payouts (
+                 id TEXT PRIMARY KEY, created_at TEXT NOT NULL, method TEXT NOT NULL,
+                 amount_cents INTEGER NOT NULL DEFAULT 0, expected_cents INTEGER NOT NULL DEFAULT 0)""",
+        )
+        legacy.execSQL(
+            "INSERT INTO sales (id, created_at, order_no, subtotal_cents, delivery_charge_cents, total_cents, cod_cents) " +
+                "VALUES ('ORD-01', '2026-01-01T00:00:00Z', 1, 10000, 500, 10500, 10500)",
+        )
+        legacy.version = 7
+        legacy.close()
+
+        val upgraded = ShopDatabase(context)
+        val upgradedDb = upgraded.writableDatabase
+        upgradedDb.rawQuery("SELECT total_cents, cod_cents, extra_charge_cents, payout_ref FROM sales", null).use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            // The historical numbers must survive the migration byte for byte.
+            assertEquals(10_500L, cursor.getLong(0))
+            assertEquals(10_500L, cursor.getLong(1))
+            assertEquals(0L, cursor.getLong(2))
+            assertEquals("", cursor.getString(3))
+        }
+        upgradedDb.rawQuery("SELECT payout_ref FROM courier_payouts", null).use { cursor ->
+            assertEquals(0, cursor.count)
+        }
+        upgradedDb.rawQuery("PRAGMA table_info(courier_payouts)", null).use { cursor ->
+            var found = false
+            while (cursor.moveToNext()) if (cursor.getString(1) == "payout_ref") found = true
+            assertTrue(found)
+        }
+        upgraded.close()
+    }
+
+    @Test
+    fun extraChargeIsInsideTotalAndCod() = runBlocking {
+        val rice = product(price = 5_000, cost = 3_000, stock = 10)
+        val sale = store.createSale(
+            items = listOf(rice.id to 1),
+            deliveryMethod = "Steadfast",
+            discountCents = 0,
+            advanceCents = 1_000,
+            // The form sends the COD it showed; it is not derived for a blank field.
+            codCents = 4_500,
+            note = "",
+            customerId = null,
+            newCustomer = NewParty(name = "Rahim"),
+            deliveryChargeCents = 200,
+            extraChargeCents = 300,
+        )
+        assertEquals(300L, sale.extraChargeCents)
+        assertEquals(5_500L, sale.totalCents) // 5000 + 200 delivery + 300 extra
+        assertEquals(4_500L, sale.codCents) // everything unpaid is COD, extra included
+        assertEquals(2_500L, sale.profitCents) // profit is total - cost, extra is revenue
+
+        val reloaded = store.sales().sales.first { it.id == sale.id }
+        assertEquals(300L, reloaded.extraChargeCents)
+        assertEquals(5_500L, reloaded.totalCents)
+    }
+
+    private suspend fun courierSale(deliveryCharge: Long = 0): Sale = store.createSale(
+        items = listOf(product(price = 10_000, cost = 4_000, stock = 20).id to 1),
+        deliveryMethod = "Steadfast",
+        discountCents = 0,
+        advanceCents = 0,
+        codCents = 10_000 + deliveryCharge,
+        note = "",
+        customerId = null,
+        newCustomer = NewParty(name = "Karim"),
+        deliveryChargeCents = deliveryCharge,
+    )
+
+    @Test
+    fun payoutSettlesOrdersAndStampsRef() = runBlocking {
+        val sale = courierSale(deliveryCharge = 1_000)
+        val payout = store.createPayout(
+            method = "Steadfast",
+            orderIds = listOf(sale.id),
+            amountCents = sale.codCents - 1_000,
+            chargeCents = 0,
+            note = "",
+            serviceFeeMode = "FIXED",
+            serviceFeeCents = 0,
+            payoutRef = "STF-77",
+        )
+        assertEquals("STF-77", payout.payoutRef)
+
+        val settled = store.sales().sales.first { it.id == sale.id }
+        assertEquals("STF-77", settled.payoutRef)
+        assertEquals(DeliveryStatus.PAID, settled.deliveryStatus)
+        assertNotNull(settled.payoutId)
+    }
+
+    @Test
+    fun payoutListExcludesPaidAndReversed() = runBlocking {
+        val paid = courierSale()
+        val open = courierSale()
+        store.createPayout(
+            method = "Steadfast",
+            orderIds = listOf(paid.id),
+            amountCents = paid.codCents,
+            chargeCents = 0,
+            note = "",
+        )
+        val returned = courierSale()
+        store.reverseSale(returned.id, "returned", "customer refused")
+
+        val awaiting = store.courier().awaiting.map { it.id }
+        assertTrue(awaiting.contains(open.id))
+        assertFalse(awaiting.contains(paid.id))
+        assertFalse(awaiting.contains(returned.id))
+    }
+
+    @Test
+    fun reversingPaidOrderAsksToVoidPayout() = runBlocking {
+        val sale = courierSale()
+        store.createPayout(
+            method = "Steadfast",
+            orderIds = listOf(sale.id),
+            amountCents = sale.codCents,
+            chargeCents = 0,
+            note = "",
+            payoutRef = "STF-9",
+        )
+        try {
+            store.reverseSale(sale.id, "void", "mistake")
+            fail("expected a reversal guard")
+        } catch (expected: StoreException) {
+            assertTrue(expected.message.orEmpty().contains("Void the payout"))
+        }
+    }
+
+    @Test
+    fun emptyShopRequiresWizard() = runBlocking {
+        db.close()
+        context.deleteDatabase(ShopDatabase.NAME)
+        val freshDb = ShopDatabase(context)
+        freshDb.writableDatabase
+        val fresh = LocalStore(freshDb)
+
+        assertTrue(fresh.needsSetup())
+        fresh.completeSetup(
+            shopName = "Gamma Store",
+            ownerName = "Ayesha",
+            accountName = "Shop cash",
+            openingCents = 5_000,
+            deliveryPartners = listOf("Steadfast", "Pathao"),
+            expenseCategories = listOf("Rent"),
+            lockEnabled = true,
+            orderPrefix = "GS",
+            selfPickupName = "Pickup",
+        )
+        assertFalse(fresh.needsSetup())
+        assertEquals("Gamma Store", fresh.profile()?.shopName)
+        assertEquals(listOf("Steadfast", "Pathao"), fresh.deliveryMethods().map { it.name })
+        assertEquals(listOf("Rent"), fresh.expenseCategories())
+        assertEquals("1", fresh.flag("setup_done"))
+        assertEquals("GS", fresh.flag("order_prefix"))
+        assertEquals("Pickup", fresh.flag("self_pickup_partner"))
+        freshDb.close()
     }
 
     @Test

@@ -3,7 +3,6 @@ package com.gammaerp.android.ui.sell
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gammaerp.android.data.Customer
-import com.gammaerp.android.data.DELIVERY_METHODS
 import com.gammaerp.android.data.NewParty
 import com.gammaerp.android.data.Product
 import com.gammaerp.android.data.ProductVariant
@@ -47,7 +46,7 @@ data class SellUiState(
     val searchingPhone: Boolean = false,
     val selectedCustomer: Customer? = null,
     val wallets: WalletData = WalletData(),
-    val deliveryMethods: List<String> = DELIVERY_METHODS,
+    val deliveryMethods: List<String> = emptyList(),
     val accountId: Int? = null,
     val channelId: Int? = null,
 ) {
@@ -113,7 +112,7 @@ class SellViewModel @Inject constructor(
                     _state.update { state ->
                         state.copy(
                             wallets = walletData,
-                            deliveryMethods = methodList.ifEmpty { DELIVERY_METHODS },
+                            deliveryMethods = methodList,
                             accountId = state.accountId ?: walletData.accounts.firstOrNull()?.id,
                         )
                     }
@@ -208,6 +207,7 @@ class SellViewModel @Inject constructor(
         deliveryMethod: String,
         discountCents: Long,
         deliveryChargeCents: Long,
+        extraChargeCents: Long,
         advanceCents: Long,
         codCents: Long,
         note: String,
@@ -248,6 +248,7 @@ class SellViewModel @Inject constructor(
                     customerId = matchedCustomer?.id,
                     newCustomer = newCustomer,
                     deliveryChargeCents = deliveryChargeCents,
+                    extraChargeCents = extraChargeCents,
                     createdAt = createdAt,
                     flow = MoneyFlow(
                         accountId = account?.id,

@@ -9,6 +9,7 @@ import com.gammaerp.android.data.ColorPalette
 import com.gammaerp.android.data.local.AutoBackup
 import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.data.local.ShopProfile
+import com.gammaerp.android.ui.auth.SetupDraft
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -50,6 +51,7 @@ class AppViewModel @Inject constructor(
     private val photo = MutableStateFlow("")
     private val lockEnabled = MutableStateFlow(false)
     private val dataWarning = MutableStateFlow<String?>(null)
+    private val setupNeeded = MutableStateFlow(false)
 
     val state: StateFlow<AppUiState> = combine(
         profile,
@@ -61,6 +63,7 @@ class AppViewModel @Inject constructor(
         photo,
         lockEnabled,
         dataWarning,
+        setupNeeded,
     ) { values ->
         val shop = values[0] as ShopProfile?
         val theme = values[1] as ThemeMode
@@ -70,7 +73,7 @@ class AppViewModel @Inject constructor(
         val message = values[5] as String?
         AppUiState(
             loading = isLoading,
-            setupNeeded = shop == null,
+            setupNeeded = values[9] as Boolean,
             shopName = shop?.shopName.orEmpty(),
             ownerName = shop?.ownerName.orEmpty(),
             profilePhoto = values[6] as String,
@@ -90,6 +93,7 @@ class AppViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             profile.value = store.profile()
+            setupNeeded.value = runCatching { store.needsSetup() }.getOrDefault(false)
             photo.value = runCatching { store.profileInfo()?.photoPath.orEmpty() }.getOrDefault("")
             lockEnabled.value = runCatching { store.flag("app_lock") == "1" }.getOrDefault(false)
             loading.value = false
@@ -103,6 +107,7 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             store.shopChanges.drop(1).collect {
                 profile.value = store.profile()
+                setupNeeded.value = runCatching { store.needsSetup() }.getOrDefault(false)
                 photo.value = runCatching { store.profileInfo()?.photoPath.orEmpty() }.getOrDefault(photo.value)
             }
         }
@@ -130,6 +135,39 @@ class AppViewModel @Inject constructor(
             try {
                 store.createShop(shopName, ownerName)
                 profile.value = store.profile()
+                setupNeeded.value = store.needsSetup()
+            } catch (caught: Exception) {
+                error.value = caught.message ?: "Could not set up the shop."
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    /** The wizard's single submit: one transaction, then the app opens. */
+    fun completeSetup(draft: SetupDraft) {
+        if (draft.shopName.isBlank()) {
+            error.value = "Give the shop a name."
+            return
+        }
+        viewModelScope.launch {
+            busy.value = true
+            error.value = null
+            try {
+                store.completeSetup(
+                    shopName = draft.shopName,
+                    ownerName = draft.ownerName,
+                    accountName = draft.accountName,
+                    openingCents = draft.openingCents,
+                    deliveryPartners = draft.deliveryPartners,
+                    expenseCategories = draft.expenseCategories,
+                    lockEnabled = draft.lockEnabled,
+                    orderPrefix = draft.orderPrefix,
+                    selfPickupName = draft.selfPickupName,
+                )
+                profile.value = store.profile()
+                lockEnabled.value = draft.lockEnabled
+                setupNeeded.value = store.needsSetup()
             } catch (caught: Exception) {
                 error.value = caught.message ?: "Could not set up the shop."
             } finally {

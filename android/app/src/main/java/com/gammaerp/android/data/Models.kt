@@ -37,26 +37,6 @@ enum class SalesRange(val wire: String, val label: String) {
     }
 }
 
-val DELIVERY_METHODS = listOf(
-    "Steadfast",
-    "Pathao",
-    "Carrybee",
-    "Post Office",
-    "Self Pickup",
-    "Adib",
-    "Ifti",
-)
-
-val EXPENSE_CATEGORIES = listOf(
-    "Rent",
-    "Transport",
-    "Packaging",
-    "Utilities",
-    "Salary",
-    "Marketing",
-    "Other",
-)
-
 /* ------------------------------------------------------------------ wallets */
 
 data class WalletAccount(
@@ -259,11 +239,18 @@ data class Sale(
     val items: List<SaleItem> = emptyList(),
     val outstandingCents: Long = 0,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.PENDING,
+    /** A separate line the owner adds on top of delivery; part of the total and of COD. */
+    val extraChargeCents: Long = 0,
+    /** The courier payout reference copied onto every order that payout settled. */
+    val payoutRef: String = "",
+    /** Saved name that means "the customer collects it", so it is never a courier order. */
+    val selfPickupPartner: String = "Self Pickup",
 ) {
     val isReversed: Boolean get() = reversedAt != null
     val profitCents: Long get() = totalCents - costCents
     val isCourierDelivery: Boolean
-        get() = deliveryMethod.isNotBlank() && deliveryMethod != "Self Pickup"
+        get() = deliveryMethod.isNotBlank() &&
+            !deliveryMethod.equals(selfPickupPartner, ignoreCase = true)
     val isInTransit: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.IN_TRANSIT
     val isOnHold: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.HOLD
     val displayName: String get() = customerName?.takeIf { it.isNotBlank() } ?: "Walk-in"
@@ -412,6 +399,8 @@ data class CourierMethod(
 
 data class CourierPayout(
     val id: String = "",
+    /** Optional courier reference, asked for but never required. */
+    val payoutRef: String = "",
     val createdAt: String = "",
     val method: String = "",
     val amountCents: Long = 0,

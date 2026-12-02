@@ -7,11 +7,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.gammaerp.android.ui.auth.ShopSetupScreen
+import com.gammaerp.android.ui.auth.SetupDraft
+import com.gammaerp.android.ui.auth.ShopSetupWizard
 import com.gammaerp.android.ui.theme.GammaErpTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -25,46 +29,81 @@ class ShopSetupTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private var shop = ""
-    private var owner = ""
-    private var submitted = false
+    private var draft: SetupDraft? = null
 
-    @Test
-    fun setupExplainsOfflineUseAndNeedsAShopName() {
+    private fun showWizard() {
         compose.setContent {
             GammaErpTheme(darkTheme = false) {
-                ShopSetupScreen(
+                ShopSetupWizard(
                     busy = false,
                     error = null,
-                    onCreate = { name, ownerName ->
-                        shop = name
-                        owner = ownerName
-                        submitted = true
-                    },
+                    onFinish = { draft = it },
                 )
             }
         }
-
-        compose.onNodeWithText("Set up your shop").assertIsDisplayed()
-        compose.onNodeWithText("On this phone only. No account, no internet.").assertIsDisplayed()
-        compose.onNodeWithTag("setup-start").assertIsNotEnabled()
-
-        compose.onNodeWithTag("setup-shop").performTextInput("Gamma Store")
-        compose.onNodeWithTag("setup-owner").performTextInput("Ayesha")
-        compose.onNodeWithTag("setup-start").assertIsEnabled().performClick()
-
-        assertTrue(submitted)
-        assertEquals("Gamma Store", shop)
-        assertEquals("Ayesha", owner)
     }
 
     @Test
-    fun setupShowsTheValidationMessage() {
-        compose.setContent {
-            GammaErpTheme(darkTheme = false) {
-                ShopSetupScreen(busy = false, error = "Give the shop a name.", onCreate = { _, _ -> })
-            }
-        }
-        compose.onNodeWithText("Give the shop a name.").assertIsDisplayed()
+    fun setupExplainsOfflineUseAndNeedsAShopName() {
+        showWizard()
+
+        compose.onNodeWithText("Set up your shop").assertIsDisplayed()
+        compose.onNodeWithText("On this phone only. No account, no internet.").assertIsDisplayed()
+        compose.onNodeWithText("Step 1 of 6 · Shop").assertIsDisplayed()
+        compose.onNodeWithTag("setup-next").assertIsNotEnabled()
+
+        compose.onNodeWithTag("setup-shop").performTextInput("Gamma Store")
+        compose.onNodeWithTag("setup-owner").performTextInput("Ayesha")
+        compose.onNodeWithTag("setup-next").assertIsEnabled().performClick()
+
+        compose.onNodeWithText("Step 2 of 6 · Money").assertIsDisplayed()
+    }
+
+    @Test
+    fun wizardCollectsTheWholeShopBeforeFinishing() {
+        showWizard()
+
+        compose.onNodeWithTag("setup-shop").performTextInput("Gamma Store")
+        compose.onNodeWithTag("setup-owner").performTextInput("Ayesha")
+        compose.onNodeWithTag("setup-next").performScrollTo().performClick()
+        compose.onNodeWithText("Step 2 of 6 · Money").assertExists()
+
+        compose.onNodeWithTag("setup-account").performScrollTo().performTextInput("Shop cash")
+        compose.onNodeWithTag("setup-opening").performScrollTo().performTextInput("5000")
+        compose.onNodeWithTag("setup-next").performScrollTo().performClick()
+        compose.onNodeWithText("Step 3 of 6 · Delivery partners").assertExists()
+
+        compose.onNodeWithTag("setup-partner").performScrollTo().performTextInput("Steadfast")
+        compose.onNodeWithTag("setup-add-partner").performScrollTo().performClick()
+        compose.onNodeWithTag("setup-pickup").performScrollTo().performTextClearance()
+        compose.onNodeWithTag("setup-pickup").performTextInput("Pickup")
+        compose.onNodeWithTag("setup-next").performScrollTo().performClick()
+        compose.onNodeWithText("Step 4 of 6 · Expense categories").assertExists()
+
+        compose.onNodeWithTag("setup-category").performScrollTo().performTextInput("Rent")
+        compose.onNodeWithTag("setup-add-category").performScrollTo().performClick()
+        compose.onNodeWithTag("setup-next").performScrollTo().performClick()
+        compose.onNodeWithText("Step 5 of 6 · App lock").assertExists()
+
+        compose.onNodeWithTag("setup-lock").performScrollTo().performClick()
+        compose.onNodeWithTag("setup-next").performScrollTo().performClick()
+        compose.onNodeWithText("Step 6 of 6 · Order prefix").assertExists()
+
+        compose.onNodeWithTag("setup-prefix").performScrollTo().performTextClearance()
+        compose.onNodeWithTag("setup-prefix").performTextInput("GS")
+        compose.onNodeWithTag("setup-start").performScrollTo().performClick()
+
+        val finished = draft
+        assertNotNull(finished)
+        assertEquals("Gamma Store", finished!!.shopName)
+        assertEquals("Ayesha", finished.ownerName)
+        assertEquals("Shop cash", finished.accountName)
+        // Typed as taka; stored as cents.
+        assertEquals(500_000L, finished.openingCents)
+        assertEquals(listOf("Steadfast"), finished.deliveryPartners)
+        assertEquals(listOf("Rent"), finished.expenseCategories)
+        assertTrue(finished.lockEnabled)
+        assertEquals("GS", finished.orderPrefix)
+        assertEquals("Pickup", finished.selfPickupName)
     }
 }

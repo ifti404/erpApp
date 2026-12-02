@@ -3,7 +3,6 @@ package com.gammaerp.android.data.local
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
-import com.gammaerp.android.data.DELIVERY_METHODS
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -13,7 +12,8 @@ import javax.inject.Singleton
  * database the web app uses, so an existing JSON backup can be imported and
  * every number keeps the same meaning.
  *
- * Version 4 adds payout details and readable transaction IDs while preserving data.
+ * Version 8 adds the extra charge, payout references and the setup flags while
+ * keeping every existing total byte-identical.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -28,7 +28,6 @@ class ShopDatabase @Inject constructor(
         STATEMENTS.forEach(db::execSQL)
         db.execSQL(ACTIVITY_LOG)
         db.execSQL(DAY_CLOSES)
-        seedDeliveryMethods(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -40,7 +39,6 @@ class ShopDatabase @Inject constructor(
                     runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") }
                 }
             }
-            seedDeliveryMethods(db)
         }
         if (oldVersion < 3) {
             COLUMNS_V3.forEach { (table, columns) ->
@@ -75,6 +73,20 @@ class ShopDatabase @Inject constructor(
             migrateIds(db, "transfers", "TRN", width = 2)
             migrateIds(db, "courier_payouts", "PAY", listOf("sales" to "payout_id"), width = 2)
         }
+        if (oldVersion < 8) {
+            COLUMNS_V8.forEach { (table, columns) ->
+                columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
+            }
+            db.execSQL(EXPENSE_CATEGORIES_TABLE)
+            // An existing shop keeps the categories it was already using; only a
+            // brand-new shop starts empty and fills them in during setup.
+            LEGACY_EXPENSE_CATEGORIES.forEachIndexed { index, name ->
+                db.execSQL(
+                    "INSERT INTO expense_categories (name, position) VALUES (?, ?)",
+                    arrayOf<Any?>(name, index),
+                )
+            }
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -82,23 +94,37 @@ class ShopDatabase @Inject constructor(
         if (!db.isReadOnly) db.enableWriteAheadLogging()
     }
 
-    private fun seedDeliveryMethods(db: SQLiteDatabase) {
-        val existing = db.rawQuery("SELECT COUNT(*) FROM delivery_methods", null).use { cursor ->
-            cursor.moveToFirst()
-            cursor.getInt(0)
-        }
-        if (existing > 0) return
-        DELIVERY_METHODS.forEachIndexed { index, name ->
-            db.execSQL(
-                "INSERT INTO delivery_methods (name, position) VALUES (?, ?)",
-                arrayOf<Any?>(name, index),
-            )
-        }
-    }
-
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 7
+        const val VERSION = 8
+
+        /** A shop starts with no partners and no categories: the setup wizard fills them. */
+        private const val EXPENSE_CATEGORIES_TABLE =
+            """CREATE TABLE IF NOT EXISTS expense_categories (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 position INTEGER NOT NULL DEFAULT 0
+               )"""
+
+        /** What version 7 already used, carried into the new table so shops keep working. */
+        private val LEGACY_EXPENSE_CATEGORIES = listOf(
+            "Rent",
+            "Transport",
+            "Packaging",
+            "Utilities",
+            "Salary",
+            "Marketing",
+            "Other",
+        )
+
+        /** Version 8: a separate sale charge and the courier payout reference. */
+        private val COLUMNS_V8 = listOf(
+            "sales" to listOf(
+                "extra_charge_cents INTEGER NOT NULL DEFAULT 0",
+                "payout_ref TEXT NOT NULL DEFAULT ''",
+            ),
+            "courier_payouts" to listOf("payout_ref TEXT NOT NULL DEFAULT ''"),
+        )
 
         /** One saved cash count per day, used by the day close screen. */
         private const val DAY_CLOSES =
@@ -293,6 +319,8 @@ class ShopDatabase @Inject constructor(
                  reversal_kind TEXT NOT NULL DEFAULT '',
                  reversal_note TEXT NOT NULL DEFAULT '',
                  note TEXT NOT NULL DEFAULT '',
+                 extra_charge_cents INTEGER NOT NULL DEFAULT 0,
+                 payout_ref TEXT NOT NULL DEFAULT '',
                  payout_id TEXT
                  ,delivery_status TEXT NOT NULL DEFAULT 'PENDING'
                )""",
@@ -393,6 +421,7 @@ class ShopDatabase @Inject constructor(
                  service_fee_mode TEXT NOT NULL DEFAULT 'FIXED',
                  service_fee_rate_bps INTEGER NOT NULL DEFAULT 0,
                  expected_cents INTEGER NOT NULL DEFAULT 0,
+                 payout_ref TEXT NOT NULL DEFAULT '',
                  account_id INTEGER,
                  account_name TEXT NOT NULL DEFAULT '',
                  channel_id INTEGER,
@@ -409,7 +438,7 @@ class ShopDatabase @Inject constructor(
             "CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier ON supplier_payments (supplier_id)",
             "CREATE INDEX IF NOT EXISTS idx_expenses_created ON expenses (created_at)",
             "CREATE INDEX IF NOT EXISTS idx_payouts_created ON courier_payouts (created_at)",
-        ) + WALLET_STATEMENTS
+        ) + WALLET_STATEMENTS + listOf(EXPENSE_CATEGORIES_TABLE)
     }
 
     private fun migrateIds(

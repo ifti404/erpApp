@@ -114,12 +114,32 @@ class LocalStore @Inject constructor(
 
     /* ------------------------------------------------------------- plumbing */
 
+    /**
+     * The order prefix and the self-pickup name live in settings, but every sale
+     * row needs them. Read once per operation instead of once per row.
+     */
+    @Volatile
+    private var orderPrefix: String = "ORD"
+
+    @Volatile
+    private var selfPickupPartner: String = "Self Pickup"
+
+    private fun refreshSettings(db: SQLiteDatabase) {
+        orderPrefix = setting(db, "order_prefix")?.trim()?.takeIf { it.isNotBlank() } ?: "ORD"
+        selfPickupPartner = setting(db, "self_pickup_partner")?.trim()?.takeIf { it.isNotBlank() } ?: "Self Pickup"
+    }
+
     private suspend fun <T> read(block: (SQLiteDatabase) -> T): T =
-        withContext(Dispatchers.IO) { block(helper.readableDatabase) }
+        withContext(Dispatchers.IO) {
+            val db = helper.readableDatabase
+            refreshSettings(db)
+            block(db)
+        }
 
     private suspend fun <T> write(block: (SQLiteDatabase) -> T): T = mutex.withLock {
         withContext(Dispatchers.IO) {
             val db = helper.writableDatabase
+            refreshSettings(db)
             db.beginTransaction()
             try {
                 val result = block(db)
@@ -198,7 +218,117 @@ class LocalStore @Inject constructor(
         if (name.isEmpty()) throw StoreException("Give the shop a name.")
         putSetting(db, "shop_name", name)
         putSetting(db, "owner_name", ownerName.trim().take(80))
+        putSetting(db, "setup_done", "1")
         _shopRevision.value += 1
+    }
+
+    /**
+     * True only for a shop that has never been set up and holds no records.
+     * An install that already has data skips the wizard and keeps everything.
+     */
+    suspend fun needsSetup(): Boolean = read { db ->
+        if (setting(db, "setup_done") == "1") return@read false
+        listOf("products", "customers", "sales", "accounts").all { table ->
+            db.rawQuery("SELECT COUNT(*) FROM $table", null).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(0) == 0
+            }
+        }
+    }
+
+    /**
+     * The wizard's only write: the shop identity, its first account, the partners,
+     * the expense categories, the lock and the order prefix, in one transaction.
+     */
+    suspend fun completeSetup(
+        shopName: String,
+        ownerName: String,
+        accountName: String,
+        openingCents: Long,
+        deliveryPartners: List<String>,
+        expenseCategories: List<String>,
+        lockEnabled: Boolean,
+        orderPrefix: String,
+        selfPickupName: String,
+    ) = write { db ->
+        val name = shopName.trim().take(80)
+        if (name.isEmpty()) throw StoreException("Give the shop a name.")
+        putSetting(db, "shop_name", name)
+        putSetting(db, "owner_name", ownerName.trim().take(80))
+        putSetting(db, "setup_done", "1")
+        putSetting(db, "app_lock", if (lockEnabled) "1" else "0")
+        val prefix = orderPrefix.trim().uppercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "ORD" }
+        putSetting(db, "order_prefix", prefix)
+        val pickup = selfPickupName.trim().take(40)
+        putSetting(db, "self_pickup_partner", pickup.ifBlank { "Self Pickup" })
+
+        val account = accountName.trim().take(80)
+        if (account.isNotEmpty()) {
+            db.insertOrThrow(
+                "accounts",
+                null,
+                ContentValues().apply {
+                    put("name", account)
+                    put("opening_cents", maxOf(0, openingCents))
+                    put("created_at", nowIso())
+                },
+            )
+        }
+        deliveryPartners.map { it.trim().take(40) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .forEachIndexed { index, partner ->
+                db.insertOrThrow(
+                    "delivery_methods",
+                    null,
+                    ContentValues().apply {
+                        put("name", partner)
+                        put("position", index)
+                    },
+                )
+            }
+        expenseCategories.map { it.trim().take(60) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .forEachIndexed { index, category -> insertExpenseCategory(db, category, index) }
+        _shopRevision.value += 1
+    }
+
+    /* --------------------------------------------------- expense categories */
+
+    suspend fun expenseCategories(): List<String> = read { db ->
+        db.rawQuery("SELECT name FROM expense_categories ORDER BY position ASC, name COLLATE NOCASE ASC", null)
+            .rows { it.getString(0) }
+            .filter { it.isNotBlank() }
+    }
+
+    suspend fun addExpenseCategory(name: String) = write { db ->
+        insertExpenseCategory(db, name, null)
+    }
+
+    suspend fun deleteExpenseCategory(name: String) = write { db ->
+        db.execSQL("DELETE FROM expense_categories WHERE name = ? COLLATE NOCASE", arrayOf(name.trim().take(60)))
+    }
+
+    private fun insertExpenseCategory(db: SQLiteDatabase, name: String, position: Int?) {
+        val clean = name.trim().take(60)
+        if (clean.isEmpty()) throw StoreException("Give the category a name.")
+        val exists = db.rawQuery("SELECT id FROM expense_categories WHERE name = ? COLLATE NOCASE", arrayOf(clean))
+            .use { it.moveToFirst() }
+        if (exists) throw StoreException("$clean is already in the list.")
+        val next = position ?: db.rawQuery("SELECT COALESCE(MAX(position), 0) + 1 FROM expense_categories", null)
+            .use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(0)
+            }
+        db.insertOrThrow(
+            "expense_categories",
+            null,
+            ContentValues().apply {
+                put("name", clean)
+                put("position", next)
+            },
+        )
     }
 
     suspend fun renameShop(name: String) = write { db ->
@@ -737,6 +867,8 @@ class LocalStore @Inject constructor(
         newCustomer: NewParty?,
         chargeCents: Long = 0,
         deliveryChargeCents: Long = 0,
+        /** A separate charge beside delivery; it sits inside the total and inside COD. */
+        extraChargeCents: Long = 0,
         flow: MoneyFlow = MoneyFlow(),
         createdAt: String? = null,
     ): Sale = write { db ->
@@ -766,7 +898,9 @@ class LocalStore @Inject constructor(
         val discount = minOf(maxOf(0, discountCents), subtotal)
         val charge = maxOf(0, chargeCents)
         val deliveryCharge = maxOf(0, deliveryChargeCents)
-        val total = subtotal - discount + charge + deliveryCharge
+        val extraCharge = maxOf(0, extraChargeCents)
+        // The courier collects the extra charge as part of COD, so it is inside both numbers.
+        val total = subtotal - discount + charge + deliveryCharge + extraCharge
         val cost = lines.sumOf { it.product.costCents * it.qty }
         val orderNo = nextOrderNo(db)
         val advance = minOf(total, maxOf(0, advanceCents))
@@ -825,7 +959,7 @@ class LocalStore @Inject constructor(
             resolvedCustomerId = insertCustomer(db, snapshot.first, snapshot.second, snapshot.third)
         }
 
-        val saleId = orderLabel(orderNo)
+        val saleId = orderLabel(orderNo, orderPrefix)
         val paymentMethod = when {
             due > 0 -> "credit"
             advance >= total -> "cash"
@@ -844,6 +978,7 @@ class LocalStore @Inject constructor(
             put("subtotal_cents", subtotal)
             put("discount_cents", discount)
             put("delivery_charge_cents", deliveryCharge)
+            put("extra_charge_cents", extraCharge)
             put("charge_cents", charge)
             put("total_cents", total)
             putFlow(flow)
@@ -886,7 +1021,7 @@ class LocalStore @Inject constructor(
                 reason = "sale",
                 unitCostCents = null,
                 supplier = "",
-                note = "Sale ${orderLabel(orderNo)}${line.variantLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                note = "Sale ${orderLabel(orderNo, orderPrefix)}${line.variantLabel.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
                 now = now,
             )
             mapped += SaleItem(
@@ -904,7 +1039,7 @@ class LocalStore @Inject constructor(
         Sale(
             id = saleId,
             orderNo = orderNo,
-            orderLabel = orderLabel(orderNo),
+            orderLabel = orderLabel(orderNo, orderPrefix),
             createdAt = now,
             customerId = resolvedCustomerId,
             customerName = snapshot.first.ifBlank { null },
@@ -918,6 +1053,7 @@ class LocalStore @Inject constructor(
             subtotalCents = subtotal,
             discountCents = discount,
             deliveryChargeCents = deliveryCharge,
+            extraChargeCents = extraCharge,
             chargeCents = charge,
             totalCents = total,
             advanceCents = advance,
@@ -950,7 +1086,7 @@ class LocalStore @Inject constructor(
             throw StoreException("${sale.orderLabel} was already ${sale.reversalKind.ifBlank { "reversed" }}.")
         }
         if (sale.payoutId != null) {
-            throw StoreException("${sale.orderLabel} is already settled in a courier payout, so it cannot be reversed.")
+            throw StoreException("${sale.orderLabel} is already settled in a courier payout. Void the payout first, then reverse the order.")
         }
         val reversalKind = if (kind.trim() == "returned") "returned" else "void"
         val now = nowIso()
@@ -1090,7 +1226,9 @@ class LocalStore @Inject constructor(
         val subtotal = drafts.sumOf { it.lineTotal }
         val discount = discountCents.coerceIn(0, subtotal)
         val delivery = maxOf(0, deliveryChargeCents)
-        val total = subtotal - discount + maxOf(0, sale.chargeCents) + delivery
+        // The extra charge is not editable here, so it simply carries over.
+        val extra = maxOf(0, sale.extraChargeCents)
+        val total = subtotal - discount + maxOf(0, sale.chargeCents) + delivery + extra
         val advance = advanceCents.coerceIn(0, total)
         val cod = codCents.coerceIn(0, total - advance)
         val due = total - advance - cod
@@ -1370,8 +1508,10 @@ class LocalStore @Inject constructor(
             """SELECT s.*, COALESCE(NULLIF(s.customer_name, ''), c.name, '') AS resolved_name
                FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
                WHERE s.cod_cents > 0 AND s.payout_id IS NULL AND s.reversed_at IS NULL
-                 AND s.delivery_method <> '' AND s.delivery_method <> 'Self Pickup'
+                 AND s.delivery_status <> 'PAID' AND s.delivery_status <> 'CANCELLED'
+                 AND s.delivery_method <> '' AND s.delivery_method <> ? COLLATE NOCASE
                ORDER BY s.created_at ASC, s.id ASC LIMIT 300""",
+            arrayOf<String?>(selfPickupPartner),
         ).rows { it.toSale() }
         val buckets = linkedMapOf<String, CourierMethod>()
         awaiting.forEach { sale ->
@@ -1414,6 +1554,7 @@ class LocalStore @Inject constructor(
                 serviceFeeCents = cursor.long("service_fee_cents"),
                 serviceFeeMode = cursor.text("service_fee_mode").ifBlank { "FIXED" },
                 serviceFeeRateBps = cursor.int("service_fee_rate_bps"),
+                payoutRef = cursor.textOrNull("payout_ref").orEmpty(),
                 accountName = cursor.text("account_name"),
                 channelName = cursor.text("channel_name"),
                 note = cursor.text("note"),
@@ -1436,6 +1577,8 @@ class LocalStore @Inject constructor(
         serviceFeeCents: Long = 0,
         serviceFeeMode: String = "FIXED",
         serviceFeeRateBps: Int = 0,
+        /** Optional courier reference; copied onto every order this payout settles. */
+        payoutRef: String = "",
         flow: MoneyFlow = MoneyFlow(),
         createdAt: String? = null,
     ): CourierPayout = write { db ->
@@ -1468,6 +1611,7 @@ class LocalStore @Inject constructor(
         val base = (codTotal - deliveryTotal).coerceAtLeast(0)
         val serviceFee = if (mode == "PERCENT") base * rate / 10000 else maxOf(0, serviceFeeCents)
         val expected = (base - serviceFee).coerceAtLeast(0)
+        val ref = payoutRef.trim().take(60)
         val id = nextTransactionId(db, "PAY", "courier_payouts")
         val now = transactionTimestamp(createdAt)
         val values = ContentValues().apply {
@@ -1482,13 +1626,25 @@ class LocalStore @Inject constructor(
             put("service_fee_mode", mode)
             put("service_fee_rate_bps", rate)
             put("expected_cents", expected)
+            put("payout_ref", ref)
             putFlow(flow)
             put("note", note.trim().take(240))
         }
         db.insertOrThrow("courier_payouts", null, values)
-        logActivity(db, "created", "payout", id, "$cleanMethod · ${money(amount)} · ${sales.size} orders")
+        logActivity(
+            db,
+            "created",
+            "payout",
+            id,
+            listOf("$cleanMethod · ${money(amount)} · ${sales.size} orders", ref.takeIf { it.isNotBlank() }?.let { "ref $it" }.orEmpty())
+                .filter { it.isNotBlank() }
+                .joinToString(" · "),
+        )
         ids.forEach { saleId ->
-            db.execSQL("UPDATE sales SET payout_id = ? WHERE id = ?", arrayOf<Any?>(id, saleId))
+            db.execSQL(
+                "UPDATE sales SET payout_id = ?, payout_ref = ?, delivery_status = 'PAID' WHERE id = ?",
+                arrayOf<Any?>(id, ref, saleId),
+            )
         }
         CourierPayout(
             id = id,
@@ -1499,6 +1655,7 @@ class LocalStore @Inject constructor(
             chargeCents = charge,
             expectedCents = expected,
             varianceCents = amount - expected,
+            payoutRef = ref,
             orderCount = sales.size,
             discountCents = maxOf(0, discountCents),
             deliveryChargeCents = deliveryTotal,
@@ -1701,16 +1858,16 @@ class LocalStore @Inject constructor(
                       customer_phone, total_cents, delivery_status
                FROM sales
                WHERE customer_name LIKE ? OR customer_phone LIKE ? OR id LIKE ?
-                     OR CAST(order_no AS TEXT) LIKE ?
+                     OR CAST(order_no AS TEXT) LIKE ? OR payout_ref LIKE ?
                ORDER BY created_at DESC, id DESC LIMIT 8""",
-            arrayOf(like, like, like, like),
+            arrayOf(like, like, like, like, like),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val orderNo = cursor.getInt(1)
                 hits += SearchHit(
                     kind = "order",
                     id = cursor.getString(0),
-                    title = "ORD-" + orderNo.toString().padStart(2, '0') + " · " + cursor.getString(2),
+                    title = orderLabel(orderNo, orderPrefix) + " · " + cursor.getString(2),
                     subtitle = money(cursor.getLong(4)) + " · " + DeliveryStatus.fromKey(cursor.getString(5)).label,
                 )
             }
@@ -2383,7 +2540,7 @@ class LocalStore @Inject constructor(
     private val ALL_TABLES = listOf(
         "settings", "products", "product_variants", "customers", "suppliers", "sales", "sale_items", "payments",
         "stock_movements", "purchases", "purchase_items", "supplier_payments", "expenses",
-        "courier_payouts", "accounts", "channels", "transfers",
+        "courier_payouts", "accounts", "channels", "transfers", "expense_categories",
     )
 
     private val BACKUP_TABLES = listOf(
@@ -2398,12 +2555,12 @@ class LocalStore @Inject constructor(
             "sales",
             listOf(
                 "id", "created_at", "order_no", "customer_id", "customer_name", "customer_phone", "customer_address",
-                "delivery_method", "payment_method", "subtotal_cents", "discount_cents", "delivery_charge_cents", "charge_cents", "total_cents",
+                "delivery_method", "payment_method", "subtotal_cents", "discount_cents", "delivery_charge_cents", "extra_charge_cents", "charge_cents", "total_cents",
                 "advance_cents", "cod_cents", "cost_cents", "account_id", "account_name", "channel_id", "channel_name",
-                "note", "payout_id", "reversed_at", "reversal_kind", "reversal_note", "delivery_status",
+                "note", "payout_id", "payout_ref", "reversed_at", "reversal_kind", "reversal_note", "delivery_status",
             ),
             setOf(
-                "order_no", "customer_id", "subtotal_cents", "discount_cents", "delivery_charge_cents", "charge_cents", "total_cents",
+                "order_no", "customer_id", "subtotal_cents", "discount_cents", "delivery_charge_cents", "extra_charge_cents", "charge_cents", "total_cents",
                 "advance_cents", "cod_cents", "cost_cents", "account_id", "channel_id",
             ),
         ),
@@ -2459,11 +2616,12 @@ class LocalStore @Inject constructor(
             "courier_payouts",
             listOf(
                 "id", "created_at", "method", "amount_cents", "charge_cents", "discount_cents", "delivery_charge_cents",
-                "service_fee_cents", "service_fee_mode", "service_fee_rate_bps", "expected_cents", "account_id",
+                "service_fee_cents", "service_fee_mode", "service_fee_rate_bps", "expected_cents", "payout_ref", "account_id",
                 "account_name", "channel_id", "channel_name", "note",
             ),
             setOf("amount_cents", "charge_cents", "discount_cents", "delivery_charge_cents", "service_fee_cents", "service_fee_rate_bps", "expected_cents", "account_id", "channel_id"),
         ),
+        BackupTable("expense_categories", listOf("id", "name", "position"), setOf("id", "position")),
         BackupTable("accounts", listOf("id", "name", "opening_cents", "created_at"), setOf("id", "opening_cents")),
         BackupTable("channels", listOf("id", "account_id", "name", "created_at"), setOf("id", "account_id")),
         BackupTable(
@@ -2522,7 +2680,7 @@ class LocalStore @Inject constructor(
         return Sale(
             id = text("id"),
             orderNo = orderNo,
-            orderLabel = orderLabel(orderNo),
+            orderLabel = orderLabel(orderNo, orderPrefix),
             createdAt = text("created_at"),
             customerId = intOrNull("customer_id"),
             customerName = (resolved ?: text("customer_name")).ifBlank { null },
@@ -2536,6 +2694,7 @@ class LocalStore @Inject constructor(
             subtotalCents = long("subtotal_cents"),
             discountCents = long("discount_cents"),
             deliveryChargeCents = long("delivery_charge_cents"),
+            extraChargeCents = longOrNull("extra_charge_cents") ?: 0,
             chargeCents = long("charge_cents"),
             totalCents = total,
             advanceCents = advance,
@@ -2544,6 +2703,8 @@ class LocalStore @Inject constructor(
             costCents = long("cost_cents"),
             note = text("note"),
             payoutId = textOrNull("payout_id"),
+            payoutRef = textOrNull("payout_ref").orEmpty(),
+            selfPickupPartner = selfPickupPartner,
             reversedAt = textOrNull("reversed_at"),
             reversalKind = text("reversal_kind"),
             reversalNote = text("reversal_note"),
@@ -2649,8 +2810,10 @@ class LocalStore @Inject constructor(
 /** Android's rawQuery always wants an argument array; most of our queries have none. */
 private fun SQLiteDatabase.rawQuery(sql: String): Cursor = rawQuery(sql, null)
 
-private fun orderLabel(no: Int?): String =
-    if (no == null || no == 0) "ORD" else "ORD-" + no.toString().padStart(2, '0')
+private fun orderLabel(no: Int?, prefix: String = "ORD"): String {
+    val clean = prefix.trim().uppercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "ORD" }
+    return if (no == null || no == 0) clean else "$clean-" + no.toString().padStart(2, '0')
+}
 
 private inline fun <T> Cursor.rows(block: (Cursor) -> T): List<T> = use { cursor ->
     val result = ArrayList<T>(cursor.count.coerceAtLeast(0))

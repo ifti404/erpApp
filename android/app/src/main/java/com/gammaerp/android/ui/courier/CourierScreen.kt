@@ -195,8 +195,8 @@ fun CourierScreen(
             wallets = state.wallets,
             busy = state.busy,
             onDismiss = viewModel::closePayout,
-            onSave = { ids, amount, mode, fee, rate, note, accountId, channelId, createdAt ->
-                viewModel.savePayout(ids, amount, mode, fee, rate, note, accountId, channelId, createdAt)
+            onSave = { ids, amount, mode, fee, rate, note, ref, accountId, channelId, createdAt ->
+                viewModel.savePayout(ids, amount, mode, fee, rate, note, ref, accountId, channelId, createdAt)
             },
         )
     }
@@ -216,7 +216,8 @@ private fun PayoutRow(payout: CourierPayout) {
             Column(Modifier.weight(1f)) {
                 Text(payout.method, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${payout.id} · ${formatDate(payout.createdAt)} · ${quantityLabel(payout.orderCount, "order")}",
+                    "${payout.id} · ${formatDate(payout.createdAt)} · ${quantityLabel(payout.orderCount, "order")} · " +
+                        payout.payoutRef.ifBlank { "No ref" },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -242,6 +243,7 @@ private fun PayoutRow(payout: CourierPayout) {
         }
         if (open) {
             Spacer(Modifier.height(8.dp))
+            KeyValueRow("Reference", payout.payoutRef.ifBlank { "No ref" })
             KeyValueRow("COD collected", money(payout.codCents))
             KeyValueRow("Delivery charges", "−" + money(payout.deliveryChargeCents))
             KeyValueRow("Service fee", "−" + money(payout.serviceFeeCents))
@@ -274,7 +276,7 @@ private fun PayoutSheet(
     wallets: WalletData,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onSave: (List<String>, Long, String, Long, Int, String, Int?, Int?, String) -> Unit,
+    onSave: (List<String>, Long, String, Long, Int, String, String, Int?, Int?, String) -> Unit,
 ) {
     var picked by remember(orders) { mutableStateOf(orders.map { it.id }.toSet()) }
     var amount by remember(orders) { mutableStateOf<String?>(null) }
@@ -282,6 +284,7 @@ private fun PayoutSheet(
     var feePercent by remember { mutableStateOf("1") }
     var fixedFee by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var payoutRef by remember { mutableStateOf("") }
     var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
     var channelId by remember { mutableStateOf<Int?>(null) }
     var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
@@ -303,7 +306,18 @@ private fun PayoutSheet(
         onDismiss = onDismiss,
         primaryLabel = "Record payout",
         onPrimary = {
-            onSave(selected.map { it.id }, amountCents, feeMode, serviceFeeCents, rateBps, note.trim(), accountId, channelId, createdAt)
+            onSave(
+                selected.map { it.id },
+                amountCents,
+                feeMode,
+                serviceFeeCents,
+                rateBps,
+                note.trim(),
+                payoutRef.trim(),
+                accountId,
+                channelId,
+                createdAt,
+            )
         },
         primaryEnabled = selected.isNotEmpty() && amountCents > 0,
         busy = busy,
@@ -429,10 +443,26 @@ private fun PayoutSheet(
         )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
+            value = payoutRef,
+            onValueChange = { payoutRef = it },
+            label = { Text("Payout reference") },
+            placeholder = { Text("Optional — the ref on the courier statement") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (payoutRef.isBlank()) {
+            Text(
+                "No ref — it will be saved and shown as “No ref”.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
             value = note,
             onValueChange = { note = it },
             label = { Text("Note") },
-            placeholder = { Text("Optional — payout batch number") },
+            placeholder = { Text("Optional") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )

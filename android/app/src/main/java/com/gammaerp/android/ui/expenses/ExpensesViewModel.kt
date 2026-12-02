@@ -21,6 +21,7 @@ data class ExpensesUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val createOpen: Boolean = false,
+    val categories: List<String> = emptyList(),
     val busy: Boolean = false,
     val formError: String? = null,
     val notice: String? = null,
@@ -47,7 +48,8 @@ class ExpensesViewModel @Inject constructor(
             try {
                 val page = api.expenses(150)
                 val wallets = runCatching { api.wallets() }.getOrDefault(WalletData())
-                _state.update { it.copy(page = page, wallets = wallets, loading = false) }
+                val categories = runCatching { api.expenseCategories() }.getOrDefault(emptyList())
+                _state.update { it.copy(page = page, wallets = wallets, categories = categories, loading = false) }
             } catch (caught: Exception) {
                 _state.update { it.copy(loading = false, error = caught.message ?: "Could not load expenses.") }
             }

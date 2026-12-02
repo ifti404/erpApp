@@ -37,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.gammaerp.android.data.EXPENSE_CATEGORIES
 import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
@@ -165,6 +164,7 @@ fun ExpensesScreen(
     if (state.createOpen) {
         ExpenseSheet(
             wallets = state.wallets,
+            categories = state.categories,
             busy = state.busy,
             formError = state.formError,
             onDismiss = viewModel::closeCreate,
@@ -176,12 +176,13 @@ fun ExpensesScreen(
 @Composable
 private fun ExpenseSheet(
     wallets: WalletData,
+    categories: List<String>,
     busy: Boolean,
     formError: String?,
     onDismiss: () -> Unit,
     onSave: (String, Long, String, Long, Long, Int?, Int?, String) -> Unit,
 ) {
-    var category by remember { mutableStateOf(EXPENSE_CATEGORIES.first()) }
+    var category by remember(categories) { mutableStateOf(categories.firstOrNull().orEmpty()) }
     var amount by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var discount by remember { mutableStateOf("") }
@@ -200,14 +201,22 @@ private fun ExpenseSheet(
         onPrimary = {
             onSave(category, amountCents, note.trim(), discountCents, chargeCents, accountId, channelId, createdAt)
         },
-        primaryEnabled = amountCents > 0,
+        primaryEnabled = amountCents > 0 && category.isNotBlank(),
         busy = busy,
     ) {
         TransactionDateTimeField(createdAt, onChange = { createdAt = it })
+        if (categories.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "No expense categories yet. Add them in Settings before recording an expense.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         Spacer(Modifier.height(12.dp))
         DropdownField(
             label = "Category",
-            options = EXPENSE_CATEGORIES,
+            options = categories,
             selected = category,
             optionLabel = { it },
             onSelect = { category = it },

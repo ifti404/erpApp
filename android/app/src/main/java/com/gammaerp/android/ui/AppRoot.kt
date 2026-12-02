@@ -59,8 +59,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.gammaerp.android.ui.auth.ShopSetupScreen
 import com.gammaerp.android.ui.components.rowPressScale
+import com.gammaerp.android.ui.auth.ShopSetupWizard
 import com.gammaerp.android.ui.auth.SplashScreen
 import com.gammaerp.android.ui.backup.BackupScreen
 import com.gammaerp.android.ui.courier.CourierScreen
@@ -88,10 +88,10 @@ import com.gammaerp.android.ui.transfers.TransfersScreen
 fun AppRoot(state: AppUiState, viewModel: AppViewModel) {
     when {
         state.loading -> SplashScreen()
-        state.setupNeeded -> ShopSetupScreen(
+        state.setupNeeded -> ShopSetupWizard(
             busy = state.busy,
             error = state.error,
-            onCreate = viewModel::createShop,
+            onFinish = viewModel::completeSetup,
         )
         else -> SignedInApp(state = state, viewModel = viewModel)
     }
