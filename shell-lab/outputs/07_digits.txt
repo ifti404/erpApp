@@ -1,0 +1,4 @@
+Number       : 527
+First digit  : 5
+Second digit : 2
+Third digit  : 7

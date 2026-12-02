@@ -1,0 +1,2 @@
+Before swapping -> a = 15 , b = 40
+After swapping  -> a = 40 , b = 15

@@ -1,0 +1,2 @@
+Area of the rectangle      : 60 square units
+Perimeter of the rectangle : 34 units

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The shop server is run locally (phone on the same Wi-Fi or an emulator), so
+  plain HTTP to a private address is allowed. Nothing here relaxes TLS for
+  public hosts: the app never talks to one unless the owner configures it.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

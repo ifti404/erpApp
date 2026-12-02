@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shopdesk",
+  "main": "dist-worker/worker.js",
+  "compatibility_date": "2026-11-21",
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shopdesk",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

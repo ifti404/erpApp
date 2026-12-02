@@ -1,0 +1,6 @@
+Basic Salary          : 25000
+House Rent Allowance  : 5000.00
+Medical Allowance     : 2500.00
+Transport Allowance   : 1250.00
+------------------------------
+Gross Salary          : 33750.00

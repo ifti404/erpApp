@@ -1,0 +1,22 @@
+node_modules/
+dist/
+dist-worker/
+.wrangler/
+.dev.vars
+*.log
+
+# Android build output and local machine state
+.toolchain/
+.gradle/
+build/
+local.properties
+.kotlin/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+
+# Freebuff chat attachments
+.cloud-attachments/
+.freebuff/

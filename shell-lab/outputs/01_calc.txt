@@ -1,0 +1,5 @@
+Addition       : 26.00
+Subtraction    : 14.00
+Multiplication : 120.00
+Division       : 3.33
+Modulus        : 2.00

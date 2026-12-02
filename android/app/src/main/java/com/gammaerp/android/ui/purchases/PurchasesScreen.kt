@@ -1,0 +1,518 @@
+package com.gammaerp.android.ui.purchases
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gammaerp.android.data.NewParty
+import com.gammaerp.android.data.Product
+import com.gammaerp.android.data.Purchase
+import com.gammaerp.android.data.PurchaseLineInput
+import com.gammaerp.android.data.Supplier
+import com.gammaerp.android.data.WalletData
+import com.gammaerp.android.domain.formatDateTime
+import com.gammaerp.android.domain.money
+import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.quantityLabel
+import com.gammaerp.android.ui.components.AccountChannelFields
+import com.gammaerp.android.ui.components.AmountField
+import com.gammaerp.android.ui.components.CountField
+import com.gammaerp.android.ui.components.FlowPills
+import com.gammaerp.android.ui.components.PrimaryFab
+import com.gammaerp.android.ui.components.DropdownField
+import com.gammaerp.android.ui.components.EmptyState
+import com.gammaerp.android.ui.components.ErrorState
+import com.gammaerp.android.ui.components.FieldLabel
+import com.gammaerp.android.ui.components.FormSheet
+import com.gammaerp.android.ui.components.CopyIconButton
+import com.gammaerp.android.ui.components.KeyValueRow
+import com.gammaerp.android.ui.components.LoadingState
+import com.gammaerp.android.ui.components.ScreenScaffold
+import com.gammaerp.android.ui.components.SectionCard
+import com.gammaerp.android.ui.components.StatGrid
+import com.gammaerp.android.ui.components.StatItem
+import com.gammaerp.android.ui.components.StatusChip
+import com.gammaerp.android.ui.components.TransactionDateTimeField
+import com.gammaerp.android.ui.components.Tone
+import com.gammaerp.android.ui.parties.PartyPaymentSheet
+
+@Composable
+fun PurchasesScreen(
+    viewModel: PurchasesViewModel = hiltViewModel(),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbar.showSnackbar(notice)
+        viewModel.clearNotice()
+    }
+
+    ScreenScaffold(
+        title = "Purchases",
+        snackbarHostState = snackbar,
+        floatingActionButton = {
+            PrimaryFab("New purchase", viewModel::openCreate)
+        },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (state.error != null) {
+                item(key = "error") { ErrorState(state.error ?: "", viewModel::load) }
+            }
+            if (state.loading && state.page.purchases.isEmpty()) {
+                item(key = "loading") { LoadingState("Loading purchases…") }
+            }
+            item(key = "stats") {
+                StatGrid(
+                    items = listOf(
+                        StatItem(
+                            "Purchases",
+                            money(state.page.totalCents),
+                            quantityLabel(state.page.count, "record"),
+                        ),
+                        StatItem(
+                            "Owed to suppliers",
+                            money(state.page.dueCents),
+                            quantityLabel(state.suppliers.size, "supplier"),
+                            if (state.page.dueCents > 0) Tone.WARNING else Tone.NEUTRAL,
+                        ),
+                    ),
+                )
+            }
+            item(key = "records-head") {
+                Text(
+                    "Purchase records",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (!state.loading && state.page.purchases.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState("No purchases yet", "Record one to add stock.")
+                }
+            }
+            items(state.page.purchases, key = { it.id }) { purchase ->
+                PurchaseCard(purchase)
+            }
+        }
+    }
+
+    if (state.createOpen) {
+        PurchaseSheet(
+            products = state.products,
+            suppliers = state.suppliers,
+            wallets = state.wallets,
+            initialLines = state.initialLines,
+            busy = state.busy,
+            formError = state.formError,
+            onDismiss = viewModel::closeCreate,
+            onSave = viewModel::createPurchase,
+        )
+    }
+
+    if (state.supplierOpen) {
+        SupplierFormSheet(
+            busy = state.busy,
+            formError = state.formError,
+            onDismiss = viewModel::closeSupplierForm,
+            onSave = viewModel::createSupplier,
+        )
+    }
+
+    state.payTarget?.let { supplier ->
+        PartyPaymentSheet(
+            title = "Pay ${supplier.name}",
+            owedCents = supplier.owedCents,
+            wallets = state.wallets,
+            busy = state.busy,
+            formError = state.formError,
+            onDismiss = viewModel::closePay,
+            onPay = viewModel::pay,
+        )
+    }
+}
+
+@Composable
+private fun PurchaseCard(purchase: Purchase) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        purchase.items.joinToString(", ") { "${it.name} × ${it.qty}" }.ifBlank { "Purchase" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${purchase.id} · ${formatDateTime(purchase.createdAt)}" +
+                                if (purchase.supplierName.isNotBlank()) " · ${purchase.supplierName}" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        CopyIconButton(purchase.id, "Purchase ID")
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(money(purchase.totalCents), style = MaterialTheme.typography.titleSmall)
+                    if (purchase.dueCents > 0) {
+                        StatusChip("${money(purchase.dueCents)} owed", Tone.WARNING)
+                    } else {
+                        StatusChip("Paid", Tone.SUCCESS)
+                    }
+                }
+            }
+            FlowPills(
+                accountName = purchase.accountName,
+                channelName = purchase.channelName,
+                chargeCents = purchase.chargeCents,
+            )
+            if (purchase.note.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    purchase.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PurchaseSheet(
+    products: List<Product>,
+    suppliers: List<Supplier>,
+    wallets: WalletData,
+    initialLines: List<DraftLine>,
+    busy: Boolean,
+    formError: String?,
+    onDismiss: () -> Unit,
+    onSave: (List<PurchaseLineInput>, Long, String, Int?, NewParty?, Long, Long, Int?, Int?, String) -> Unit,
+) {
+    var existingSupplier by remember { mutableStateOf(true) }
+    var supplier by remember { mutableStateOf<Supplier?>(suppliers.firstOrNull()) }
+    var newSupplierName by remember { mutableStateOf("") }
+    var newSupplierPhone by remember { mutableStateOf("") }
+    var lines by remember(initialLines) { mutableStateOf(initialLines) }
+    var product by remember { mutableStateOf<Product?>(null) }
+    var qty by remember { mutableStateOf("1") }
+    var unitCost by remember { mutableStateOf("") }
+    var paid by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var discount by remember { mutableStateOf("") }
+    var charge by remember { mutableStateOf("") }
+    var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
+    var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
+    var channelId by remember { mutableStateOf<Int?>(null) }
+
+    val subtotal = lines.sumOf { it.qty * it.unitCostCents }
+    val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, subtotal)
+    val chargeCents = parseAmount(charge) ?: 0L
+    val total = subtotal - discountCents + chargeCents
+    val paidCents = if (paid.isBlank()) total else (parseAmount(paid) ?: 0L).coerceIn(0L, total)
+    val due = total - paidCents
+
+    FormSheet(
+        title = "New purchase",
+        onDismiss = onDismiss,
+        primaryLabel = "Record · ${money(total)}",
+        onPrimary = {
+            onSave(
+                lines.map { PurchaseLineInput(it.productId, it.qty, it.unitCostCents) },
+                paidCents,
+                note.trim(),
+                if (existingSupplier) supplier?.id else null,
+                if (existingSupplier) null else NewParty(newSupplierName.trim(), newSupplierPhone.trim()),
+                discountCents,
+                chargeCents,
+                accountId,
+                channelId,
+                createdAt,
+            )
+        },
+        primaryEnabled = lines.isNotEmpty(),
+        busy = busy,
+    ) {
+        TransactionDateTimeField(createdAt, onChange = { createdAt = it })
+        Spacer(Modifier.height(12.dp))
+        FieldLabel("Supplier")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = existingSupplier,
+                onClick = { existingSupplier = true },
+                label = { Text("Existing") },
+            )
+            FilterChip(
+                selected = !existingSupplier,
+                onClick = { existingSupplier = false },
+                label = { Text("New supplier") },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        if (existingSupplier) {
+            if (suppliers.isEmpty()) {
+                Text(
+                    "No suppliers yet — switch to New supplier.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                DropdownField(
+                    label = "Supplier",
+                    options = suppliers,
+                    selected = supplier,
+                    optionLabel = { it.name },
+                    onSelect = { supplier = it },
+                )
+            }
+        } else {
+            OutlinedTextField(
+                value = newSupplierName,
+                onValueChange = { newSupplierName = it },
+                label = { Text("Supplier name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = newSupplierPhone,
+                onValueChange = { newSupplierPhone = it },
+                label = { Text("Supplier phone") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        FieldLabel("Add products")
+        DropdownField(
+            label = "Product",
+            options = products,
+            selected = product,
+            optionLabel = { "${it.name} · ${money(it.costCents)} cost" },
+            onSelect = {
+                product = it
+                unitCost = if (it.costCents > 0) (it.costCents / 100).toString() else ""
+            },
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CountField(
+                label = "Units",
+                value = qty,
+                onValueChange = { qty = it },
+                modifier = Modifier.weight(1f),
+            )
+            AmountField(
+                label = "Cost per unit",
+                value = unitCost,
+                onValueChange = { unitCost = it },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val picked = product ?: return@Button
+                val units = qty.toIntOrNull() ?: 0
+                if (units <= 0) return@Button
+                val cost = parseAmount(unitCost) ?: picked.costCents
+                lines = lines.filterNot { it.productId == picked.id } +
+                    DraftLine(picked.id, picked.name, units, cost)
+                product = null
+                qty = "1"
+                unitCost = ""
+            },
+            enabled = product != null && (qty.toIntOrNull() ?: 0) > 0,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Add to purchase")
+        }
+
+        Spacer(Modifier.height(10.dp))
+        if (lines.isEmpty()) {
+            EmptyState("No products added yet.")
+        } else {
+            lines.forEach { line ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(line.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${line.qty} × ${money(line.unitCostCents)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(money(line.qty * line.unitCostCents), style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { lines = lines.filterNot { it.productId == line.productId } }) {
+                        Text("Remove")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        AmountField(
+            label = "Paid now",
+            value = paid,
+            onValueChange = { paid = it },
+            hint = "Leave blank if you paid in full.",
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AmountField(
+                label = "Discount",
+                value = discount,
+                onValueChange = { discount = it },
+                modifier = Modifier.weight(1f),
+            )
+            AmountField(
+                label = "Extra charge",
+                value = charge,
+                onValueChange = { charge = it },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        AccountChannelFields(
+            wallets = wallets,
+            accountId = accountId,
+            channelId = channelId,
+            onAccount = {
+                accountId = it
+                channelId = null
+            },
+            onChannel = { channelId = it },
+            accountLabel = "Paid from",
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text("Note") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        KeyValueRow("Items", money(subtotal))
+        if (discountCents > 0) KeyValueRow("Discount", "− ${money(discountCents)}")
+        if (chargeCents > 0) KeyValueRow("Extra charge", "+ ${money(chargeCents)}")
+        KeyValueRow("Total", money(total), emphasize = true)
+        KeyValueRow("Paid now", money(paidCents))
+        if (due > 0) {
+            KeyValueRow("Owed to supplier", money(due), emphasize = true, valueColor = MaterialTheme.colorScheme.error)
+        }
+        if (formError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(formError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun SupplierFormSheet(
+    busy: Boolean,
+    formError: String?,
+    onDismiss: () -> Unit,
+    onSave: (NewParty) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+
+    FormSheet(
+        title = "New supplier",
+        onDismiss = onDismiss,
+        primaryLabel = "Save supplier",
+        onPrimary = { onSave(NewParty(name.trim(), phone.trim(), address.trim())) },
+        primaryEnabled = name.isNotBlank(),
+        busy = busy,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = phone,
+            onValueChange = { phone = it },
+            label = { Text("Phone") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = address,
+            onValueChange = { address = it },
+            label = { Text("Address") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (formError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(formError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
