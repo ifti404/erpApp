@@ -14,6 +14,10 @@ import javax.inject.Singleton
  *
  * Version 8 adds the extra charge, payout references and the setup flags while
  * keeping every existing total byte-identical.
+ *
+ * Version 9 adds the sync outbox. Triggers record every changed row, so the
+ * existing write paths stay untouched and an offline phone can replay them
+ * later. Nothing about the money columns changes.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -28,6 +32,7 @@ class ShopDatabase @Inject constructor(
         STATEMENTS.forEach(db::execSQL)
         db.execSQL(ACTIVITY_LOG)
         db.execSQL(DAY_CLOSES)
+        createSyncObjects(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -87,6 +92,11 @@ class ShopDatabase @Inject constructor(
                 )
             }
         }
+        if (oldVersion < 9) {
+            createSyncObjects(db)
+            // A shop that has been in use has rows the server has never seen; the
+            // first sync uploads them from the live table, so nothing is lost.
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -96,7 +106,120 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 8
+        const val VERSION = 9
+
+        /**
+         * Everything the two phones share. Each entry is a table and the column
+         * that identifies a row; the sync engine sends whole rows as JSON.
+         * `activity_log` stays local: it is one phone's history, not shop data.
+         */
+        val SYNC_TABLES: List<Pair<String, String>> = listOf(
+            "settings" to "key",
+            "products" to "id",
+            "product_variants" to "id",
+            "customers" to "id",
+            "suppliers" to "id",
+            "sales" to "id",
+            "sale_items" to "id",
+            "payments" to "id",
+            "stock_movements" to "id",
+            "purchases" to "id",
+            "purchase_items" to "id",
+            "supplier_payments" to "id",
+            "expenses" to "id",
+            "courier_payouts" to "id",
+            "accounts" to "id",
+            "channels" to "id",
+            "transfers" to "id",
+            "delivery_methods" to "id",
+            "expense_categories" to "id",
+            "day_closes" to "id",
+        )
+
+        /**
+         * Settings keys that belong to the shop rather than to this phone. The
+         * app lock, the sync session and the device index are never uploaded.
+         */
+        val SYNCED_SETTINGS = listOf(
+            "shop_name",
+            "owner_name",
+            "order_prefix",
+            "self_pickup_partner",
+            "setup_done",
+            "order_seq",
+        )
+
+        private const val SYNC_OUTBOX =
+            """CREATE TABLE IF NOT EXISTS sync_outbox (
+                 table_name TEXT NOT NULL,
+                 row_id TEXT NOT NULL,
+                 op TEXT NOT NULL,
+                 changed_at TEXT NOT NULL,
+                 PRIMARY KEY (table_name, row_id)
+               )"""
+
+        private const val SYNC_VERSIONS =
+            """CREATE TABLE IF NOT EXISTS sync_versions (
+                 table_name TEXT NOT NULL,
+                 row_id TEXT NOT NULL,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (table_name, row_id)
+               )"""
+
+        /** Has one row while remote rows are being written, so triggers stay quiet. */
+        private const val SYNC_SUPPRESS =
+            """CREATE TABLE IF NOT EXISTS sync_suppress (id INTEGER PRIMARY KEY)"""
+
+        /**
+         * The outbox is filled by triggers, which is why no existing insert, update
+         * or delete in LocalStore had to change. A row is stored once per table and
+         * id: a later change replaces the earlier entry and its timestamp.
+         */
+        private fun createSyncObjects(db: SQLiteDatabase) {
+            db.execSQL(SYNC_OUTBOX)
+            db.execSQL(SYNC_VERSIONS)
+            db.execSQL(SYNC_SUPPRESS)
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_versions_updated ON sync_versions (updated_at)")
+            // A very old or hand-made file may not hold every table yet, and a
+            // trigger cannot be created on a table that is missing.
+            val present = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use { cursor ->
+                val names = HashSet<String>()
+                while (cursor.moveToNext()) names += cursor.getString(0)
+                names
+            }
+            SYNC_TABLES.forEach { (table, pk) ->
+                if (table !in present) return@forEach
+                val inserted = if (table == "settings") settingFilter("NEW") else ""
+                val removed = if (table == "settings") settingFilter("OLD") else ""
+                db.execSQL(
+                    """CREATE TRIGGER IF NOT EXISTS sync_ai_$table AFTER INSERT ON $table
+                       WHEN NOT EXISTS (SELECT 1 FROM sync_suppress)$inserted
+                       BEGIN
+                         INSERT OR REPLACE INTO sync_outbox (table_name, row_id, op, changed_at)
+                         VALUES ('$table', NEW.$pk, 'UPSERT', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+                       END""",
+                )
+                db.execSQL(
+                    """CREATE TRIGGER IF NOT EXISTS sync_au_$table AFTER UPDATE ON $table
+                       WHEN NOT EXISTS (SELECT 1 FROM sync_suppress)$inserted
+                       BEGIN
+                         INSERT OR REPLACE INTO sync_outbox (table_name, row_id, op, changed_at)
+                         VALUES ('$table', NEW.$pk, 'UPSERT', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+                       END""",
+                )
+                db.execSQL(
+                    """CREATE TRIGGER IF NOT EXISTS sync_ad_$table AFTER DELETE ON $table
+                       WHEN NOT EXISTS (SELECT 1 FROM sync_suppress)$removed
+                       BEGIN
+                         INSERT OR REPLACE INTO sync_outbox (table_name, row_id, op, changed_at)
+                         VALUES ('$table', OLD.$pk, 'DELETE', strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+                       END""",
+                )
+            }
+        }
+
+        private fun settingFilter(prefix: String): String =
+            " AND $prefix.key IN (" + SYNCED_SETTINGS.joinToString(", ") { "'$it'" } + ")"
 
         /** A shop starts with no partners and no categories: the setup wizard fills them. */
         private const val EXPENSE_CATEGORIES_TABLE =
@@ -439,6 +562,9 @@ class ShopDatabase @Inject constructor(
             "CREATE INDEX IF NOT EXISTS idx_expenses_created ON expenses (created_at)",
             "CREATE INDEX IF NOT EXISTS idx_payouts_created ON courier_payouts (created_at)",
         ) + WALLET_STATEMENTS + listOf(EXPENSE_CATEGORIES_TABLE)
+
+        /** Also used by the sync engine to build a full upload on first connect. */
+        fun syncTables(): List<Pair<String, String>> = SYNC_TABLES
     }
 
     private fun migrateIds(

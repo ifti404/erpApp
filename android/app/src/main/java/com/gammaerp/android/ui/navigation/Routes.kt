@@ -21,6 +21,7 @@ object Routes {
     const val EXPENSES_PATTERN = "expenses?create={create}"
     const val SETTINGS = "settings"
     const val BACKUP = "backup"
+    const val SYNC = "sync"
     const val PROFILE = "profile"
     const val ACTIVITY = "activity"
     const val SEARCH = "search"

@@ -82,6 +82,7 @@ import com.gammaerp.android.ui.purchases.PurchasesScreen
 import com.gammaerp.android.ui.sales.SalesScreen
 import com.gammaerp.android.ui.sell.SellScreen
 import com.gammaerp.android.ui.settings.SettingsScreen
+import com.gammaerp.android.ui.sync.SyncScreen
 import com.gammaerp.android.ui.transfers.TransfersScreen
 
 @Composable
@@ -421,7 +422,12 @@ private fun AppNavHost(nav: NavHostController, modifier: Modifier = Modifier) {
             SettingsScreen(
                 onBack = { nav.popBackStack() },
                 onOpenBackup = { nav.navigate(Routes.BACKUP) },
+                onOpenSync = { nav.navigate(Routes.SYNC) },
             )
+        }
+
+        composable(Routes.SYNC) {
+            SyncScreen(onBack = { nav.popBackStack() })
         }
 
         composable(Routes.BACKUP) {

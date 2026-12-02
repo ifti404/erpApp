@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gammaerp.android.data.Prefs
 import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.data.local.DeliveryMethod
 import com.gammaerp.android.data.local.LocalStore
@@ -44,11 +45,14 @@ data class SettingsUiState(
     val clearOpen: Boolean = false,
     val clearing: Boolean = false,
     val lockEnabled: Boolean = false,
+    /** True on a phone that joined another phone's shop: it may not wipe or restore. */
+    val sharedMember: Boolean = false,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val store: LocalStore,
+    private val prefs: Prefs,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -67,11 +71,14 @@ class SettingsViewModel @Inject constructor(
                     val wallets = async { store.wallets() }
                     val methods = async { store.deliveryMethods() }
                     val lock = async { store.flag("app_lock") == "1" }
+                    val sync = async { prefs.syncSnapshot() }
+                    val shared = sync.await()
                     _state.update {
                         it.copy(
                             wallets = wallets.await(),
                             deliveryMethods = methods.await(),
                             lockEnabled = lock.await(),
+                            sharedMember = shared.joined && !shared.isOwner,
                             loading = false,
                         )
                     }

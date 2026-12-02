@@ -64,6 +64,7 @@ import com.gammaerp.android.ui.components.rowPressScale
 fun SettingsScreen(
     onBack: () -> Unit,
     onOpenBackup: () -> Unit,
+    onOpenSync: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -334,22 +335,46 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard(title = "Danger zone") {
+            SectionCard(title = "Shared shop") {
                 Text(
-                    "Clear everything deletes every product, order, customer, payment, expense, account and the shop name from this phone. Export a backup first if you might need the data.",
+                    "Optionally send this shop's records to a second phone. Everything stays on this phone " +
+                        "first and keeps working with no internet.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = viewModel::askClear,
-                    enabled = !state.clearing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (state.clearing) "Clearing…" else "Clear everything") }
+                OutlinedButton(onClick = onOpenSync, modifier = Modifier.fillMaxWidth()) {
+                    Text("Set up sharing")
+                }
+            }
+
+            if (state.sharedMember) {
+                SectionCard(title = "Danger zone") {
+                    Text(
+                        "This phone joined another phone's shop, so clearing or restoring would wipe the other " +
+                            "phone too. Do that on the phone that created the shop.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                SectionCard(title = "Danger zone") {
+                    Text(
+                        "Clear everything deletes every product, order, customer, payment, expense, account and the shop name from this phone. Export a backup first if you might need the data.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = viewModel::askClear,
+                        enabled = !state.clearing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (state.clearing) "Clearing…" else "Clear everything") }
+                }
             }
 
             SectionCard(title = "About") {
-                Text("GammaERP 1.0.1", style = MaterialTheme.typography.bodyMedium)
+                Text("GammaERP 1.5.0", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Works completely offline. No account, no server, and no data leaves this phone unless you export it.",

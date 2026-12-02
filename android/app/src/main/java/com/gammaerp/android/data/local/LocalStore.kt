@@ -152,6 +152,11 @@ class LocalStore @Inject constructor(
         }
     }
 
+    /** The sync engine runs its own batches through the same lock and transaction. */
+    suspend fun <T> transaction(block: (SQLiteDatabase) -> T): T = write(block)
+
+    suspend fun <T> query(block: (SQLiteDatabase) -> T): T = read(block)
+
     private fun setting(db: SQLiteDatabase, key: String): String? =
         db.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(key)).use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null

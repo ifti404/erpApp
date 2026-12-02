@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -5,6 +7,13 @@ plugins {
     id("com.google.devtools.ksp")
     id("com.google.dagger.hilt.android")
 }
+
+/** The release key lives outside the repo; its path and passwords are local only. */
+val signingProperties = Properties().apply {
+    val local = rootProject.file("local.properties")
+    if (local.exists()) local.inputStream().use { load(it) }
+}
+val releaseStorePath = signingProperties.getProperty("gammaerp.storeFile").orEmpty()
 
 android {
     namespace = "com.gammaerp.android"
@@ -14,15 +23,28 @@ android {
         applicationId = "com.gammaerp.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.4.0"
+        versionCode = 7
+        versionName = "1.5.0"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        create("release") {
+            if (releaseStorePath.isNotBlank()) {
+                storeFile = file(releaseStorePath)
+                storePassword = signingProperties.getProperty("gammaerp.storePassword")
+                keyAlias = signingProperties.getProperty("gammaerp.keyAlias")
+                keyPassword = signingProperties.getProperty("gammaerp.keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Only sign when the key is present, so a fresh machine still builds.
+            if (releaseStorePath.isNotBlank()) signingConfig = signingConfigs.getByName("release")
         }
     }
 

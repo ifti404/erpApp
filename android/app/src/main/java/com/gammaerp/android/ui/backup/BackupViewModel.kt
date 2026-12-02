@@ -8,6 +8,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.gammaerp.android.data.BackupDocument
+import com.gammaerp.android.data.Prefs
 import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.domain.SHOP_ZONE
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -54,6 +55,7 @@ private val CSV_TABLES = listOf(
 @HiltViewModel
 class BackupViewModel @Inject constructor(
     private val api: LocalStore,
+    private val prefs: Prefs,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -190,6 +192,18 @@ class BackupViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(restoring = true, error = null) }
             try {
+                // Restoring here would push a whole replaced shop to the other phone.
+                val sync = prefs.syncSnapshot()
+                if (sync.joined && !sync.isOwner) {
+                    _state.update {
+                        it.copy(
+                            restoring = false,
+                            pendingRestore = null,
+                            error = "This phone joined another phone's shop. Restore on the phone that created it.",
+                        )
+                    }
+                    return@launch
+                }
                 // Keep what is on the phone right now, so an import onto a used
                 // shop can be undone by restoring this file.
                 val safety = runCatching { api.backup().raw }.getOrNull()
