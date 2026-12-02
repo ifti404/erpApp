@@ -52,6 +52,7 @@ import com.gammaerp.android.data.NewParty
 import com.gammaerp.android.data.Product
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import com.gammaerp.android.domain.quantityLabel
 import com.gammaerp.android.ui.components.AccountChannelFields
 import com.gammaerp.android.ui.components.AmountField
@@ -482,7 +483,7 @@ private fun OrderSheet(
             label = "Cash on delivery",
             value = codText,
             onValueChange = { codText = it },
-            placeholder = (defaultCod / 100).toString(),
+            placeholder = plainAmount(defaultCod),
             hint = "Defaults to everything still unpaid.",
         )
         Spacer(Modifier.height(10.dp))

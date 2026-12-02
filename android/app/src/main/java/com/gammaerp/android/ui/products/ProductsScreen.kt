@@ -67,6 +67,7 @@ import com.gammaerp.android.data.ProductVariantInput
 import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import com.gammaerp.android.domain.quantityLabel
 import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.CountField
@@ -359,10 +360,10 @@ private fun ProductEditor(
     var sku by remember(product) { mutableStateOf(product?.sku.orEmpty()) }
     var category by remember(product) { mutableStateOf(product?.category.orEmpty()) }
     var price by remember(product) {
-        mutableStateOf(product?.let { if (it.priceCents > 0) (it.priceCents / 100).toString() else "" } ?: "")
+        mutableStateOf(product?.let { if (it.priceCents > 0) plainAmount(it.priceCents) else "" } ?: "")
     }
     var cost by remember(product) {
-        mutableStateOf(product?.let { if (it.costCents > 0) (it.costCents / 100).toString() else "" } ?: "")
+        mutableStateOf(product?.let { if (it.costCents > 0) plainAmount(it.costCents) else "" } ?: "")
     }
     var lowStock by remember(product) { mutableStateOf((product?.lowStock ?: 5).toString()) }
     var openingStock by remember(product) { mutableStateOf("") }

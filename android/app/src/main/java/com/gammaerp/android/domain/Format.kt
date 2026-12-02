@@ -35,6 +35,18 @@ fun moneyExact(cents: Long): String {
     return "৳" + format.format(cents / 100.0)
 }
 
+/**
+ * "1250.50", "1250" — plain text for an edit field. Unlike `cents / 100` this keeps
+ * the poisha, so re-saving a price never rounds the stored amount down.
+ */
+fun plainAmount(cents: Long): String {
+    val sign = if (cents < 0) "-" else ""
+    val absolute = kotlin.math.abs(cents)
+    val whole = absolute / 100
+    val poisha = (absolute % 100).toInt()
+    return if (poisha == 0) "$sign$whole" else "$sign$whole." + poisha.toString().padStart(2, '0')
+}
+
 /** Parses "1250.50" or "1,250" into integer poisha. */
 fun parseAmount(value: String): Long? {
     val cleaned = value.filter { it.isDigit() || it == '.' }

@@ -52,6 +52,7 @@ import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import com.gammaerp.android.domain.quantityLabel
 import com.gammaerp.android.ui.components.AccountChannelFields
 import com.gammaerp.android.ui.components.AmountField
@@ -346,7 +347,7 @@ private fun PurchaseSheet(
             optionLabel = { "${it.name} · ${money(it.costCents)} cost" },
             onSelect = {
                 product = it
-                unitCost = if (it.costCents > 0) (it.costCents / 100).toString() else ""
+                unitCost = if (it.costCents > 0) plainAmount(it.costCents) else ""
             },
         )
         Spacer(Modifier.height(8.dp))

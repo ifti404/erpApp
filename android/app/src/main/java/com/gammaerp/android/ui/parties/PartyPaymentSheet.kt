@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import com.gammaerp.android.ui.components.AccountChannelFields
 import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.FieldLabel
@@ -49,7 +50,7 @@ fun PartyPaymentSheet(
     onDismiss: () -> Unit,
     onPay: (PaymentInput) -> Unit,
 ) {
-    var amount by remember { mutableStateOf(if (owedCents > 0) (owedCents / 100).toString() else "") }
+    var amount by remember { mutableStateOf(if (owedCents > 0) plainAmount(owedCents) else "") }
     var method by remember { mutableStateOf("cash") }
     var note by remember { mutableStateOf("") }
     var charge by remember { mutableStateOf("") }

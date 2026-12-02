@@ -10,6 +10,7 @@ import com.gammaerp.android.data.local.DeliveryMethod
 import com.gammaerp.android.data.local.LocalStore
 import kotlinx.coroutines.flow.update
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -137,7 +138,7 @@ class SettingsViewModel @Inject constructor(
                     id = account?.id ?: 0,
                     name = account?.name.orEmpty(),
                     opening = account?.let { saved ->
-                        if (saved.openingCents > 0) (saved.openingCents / 100).toString() else ""
+                        if (saved.openingCents > 0) plainAmount(saved.openingCents) else ""
                     }.orEmpty(),
                 ),
                 error = null,

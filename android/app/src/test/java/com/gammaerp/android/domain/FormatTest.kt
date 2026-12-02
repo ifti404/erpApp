@@ -30,6 +30,16 @@ class FormatTest {
     }
 
     @Test
+    fun `plain amount keeps poisha for edit fields`() {
+        assertEquals("1250.50", plainAmount(125_050))
+        assertEquals("1250", plainAmount(125_000))
+        assertEquals("0.05", plainAmount(5))
+        assertEquals("0.50", plainAmount(50))
+        assertEquals("1250.50", plainAmount(parseAmount("1250.50")!!))
+        assertEquals("-1250.50", plainAmount(-125_050))
+    }
+
+    @Test
     fun `initials handle one and two word names`() {
         assertEquals("RU", initials("Rahim Uddin"))
         assertEquals("AB", initials("Abdul Karim Bhuiyan"))
