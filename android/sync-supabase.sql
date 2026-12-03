@@ -142,7 +142,8 @@ create policy rows_delete on public.sync_rows
 
 grant usage on schema public to anon, authenticated;
 grant select, insert, update on public.shops to authenticated;
-grant select, insert, delete on public.shop_members to authenticated;
+-- Joining a shop upserts, and an upsert needs UPDATE as well as INSERT.
+grant select, insert, update, delete on public.shop_members to authenticated;
 grant select, insert, update, delete on public.shop_devices to authenticated;
 grant select, insert, update, delete on public.sync_rows to authenticated;
 grant execute on function public.is_member(uuid) to authenticated;
