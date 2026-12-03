@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -157,6 +158,7 @@ private data class ExtraDestination(
 )
 
 private val extraDestinations = listOf(
+    ExtraDestination(Routes.SYNC, "Shared shop", "Use one shop on two phones", Icons.Filled.Sync),
     ExtraDestination(Routes.parties(), "Customers & suppliers", "Manage customers and suppliers", Icons.Filled.People),
     ExtraDestination(Routes.purchases(), "Purchases", "Stock and suppliers", Icons.Filled.LocalShipping),
     ExtraDestination(Routes.expenses(), "Expenses", "Rent, transport, packaging", Icons.Filled.ReceiptLong),

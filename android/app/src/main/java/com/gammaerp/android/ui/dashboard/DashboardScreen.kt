@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -41,10 +42,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
@@ -61,6 +64,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.DashboardData
 import com.gammaerp.android.data.SalesRange
+import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.quantityLabel
 import com.gammaerp.android.ui.LocalAppChrome
@@ -91,9 +95,17 @@ fun DashboardScreen(
     var showCreate by rememberSaveable { mutableStateOf(false) }
     var showBalances by rememberSaveable { mutableStateOf(false) }
     var showRangePicker by rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.syncMessage) {
+        val message = state.syncMessage ?: return@LaunchedEffect
+        snackbar.showSnackbar(message)
+        viewModel.clearSyncMessage()
+    }
 
     ScreenScaffold(
         title = "Dashboard",
+        snackbarHostState = snackbar,
         actions = {
             Surface(
                 onClick = { showBalances = true },
@@ -149,6 +161,16 @@ fun DashboardScreen(
                         },
                     )
                 }
+            }
+
+            item(key = "shared-shop") {
+                SharedShopCard(
+                    sync = state.sharedShop,
+                    syncing = state.syncing,
+                    onOpen = { onNavigate(Routes.SYNC) },
+                    onSync = viewModel::syncNow,
+                    modifier = Modifier.sectionAppear(entrance, "shared-shop"),
+                )
             }
 
             if (state.error != null) {
@@ -213,6 +235,70 @@ fun DashboardScreen(
                 Text("Dashboard period", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
                 RangeSelector(selected = state.range, onSelect = { viewModel.setRange(it); showRangePicker = false }, includeAll = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SharedShopCard(
+    sync: com.gammaerp.android.ui.dashboard.SharedShopState,
+    syncing: Boolean,
+    onOpen: () -> Unit,
+    onSync: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    SectionCard(
+        title = "Shared shop",
+        modifier = modifier,
+        action = {
+            TextButton(onClick = onOpen) {
+                Text(if (sync.joined) "Open" else "Set up", style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.Sync,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (sync.joined) "Two phones, one shop" else "Use this shop on a second phone",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    when {
+                        !sync.configured -> "Connect once and both phones share the same records."
+                        !sync.joined -> "Server saved. Sign in to finish linking this phone."
+                        sync.lastSyncAt.isBlank() -> "Not synced on this phone yet."
+                        else -> "Last sync ${formatDateTime(sync.lastSyncAt)}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (sync.joined) {
+                if (sync.pending > 0) {
+                    StatusChip("${sync.pending} waiting", Tone.WARNING)
+                } else {
+                    StatusChip("Up to date", Tone.SUCCESS)
+                }
+            }
+        }
+        if (sync.joined) {
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onSync,
+                enabled = !syncing,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val waiting = if (sync.pending > 0) " · ${sync.pending} waiting" else ""
+                Text(if (syncing) "Syncing…" else "Sync now$waiting")
             }
         }
     }

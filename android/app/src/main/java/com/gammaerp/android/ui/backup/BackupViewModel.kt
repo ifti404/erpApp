@@ -13,6 +13,7 @@ import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.domain.SHOP_ZONE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
+import kotlin.math.roundToLong
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -135,8 +136,13 @@ class BackupViewModel @Inject constructor(
                         for (column in listOf("price_cents", "cost_cents")) {
                             val index = headers.indexOf(column)
                             val original = bodyRows[i].value.getOrNull(index).orEmpty().replace(",", "").toDoubleOrNull()
-                            if (original != null && sourceHeaders[index] !in setOf("price_cents", "cost_cents")) {
-                                row[index] = (original * 100).toLong().toString()
+                            // A short row must not index past its own cells, and
+                            // 12.29 * 100 is 1228.99… so truncating loses a paisa.
+                            if (original != null &&
+                                index in row.indices &&
+                                sourceHeaders[index] !in setOf("price_cents", "cost_cents")
+                            ) {
+                                row[index] = (original * 100).roundToLong().toString()
                             }
                         }
                     }

@@ -292,7 +292,8 @@ private fun PayoutSheet(
     val selected = orders.filter { it.id in picked }
     val codTotal = selected.sumOf { it.codCents }
     val deliveryTotal = selected.sumOf { it.deliveryChargeCents }
-    val rateBps = ((feePercent.toDoubleOrNull() ?: 0.0) * 100).toInt().coerceIn(0, 10000)
+    // 1.5% is 149.99999 in binary, so truncating stored 1.49%. Round instead.
+    val rateBps = java.lang.Math.round((feePercent.toDoubleOrNull() ?: 0.0) * 100).toInt().coerceIn(0, 10000)
     // COD → minus delivery → minus service fee = expected. The percentage is
     // taken on what is left after delivery, matching the saved payout.
     val base = (codTotal - deliveryTotal).coerceAtLeast(0)

@@ -63,7 +63,8 @@ fun SyncScreen(
     var url by rememberSaveable(state.settings.url) { mutableStateOf(state.settings.url) }
     var anonKey by rememberSaveable(state.settings.anonKey) { mutableStateOf(state.settings.anonKey) }
     var email by rememberSaveable(state.settings.email) { mutableStateOf(state.settings.email) }
-    var password by rememberSaveable { mutableStateOf("") }
+    // Never saved in instance state: a password has no business in a saved bundle.
+    var password by remember { mutableStateOf("") }
     var shopName by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
 
