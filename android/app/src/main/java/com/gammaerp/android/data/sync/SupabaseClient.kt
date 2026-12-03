@@ -217,9 +217,27 @@ class SupabaseClient(
         } catch (sync: SyncException) {
             throw sync
         } catch (caught: Exception) {
-            throw SyncException("Could not reach the server. Check the connection.")
+            throw SyncException(reason(caught))
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /** Names the real networking failure instead of one vague message for all of them. */
+    private fun reason(caught: Exception): String = when (caught) {
+        is java.net.UnknownHostException ->
+            "That server address was not found. Copy the Project URL exactly " +
+                "(https://your-project.supabase.co) and check the phone has internet."
+        is javax.net.ssl.SSLException ->
+            "The secure connection failed. Check the phone's date and time, then try again."
+        is java.net.SocketTimeoutException ->
+            "The server did not answer in time. Try again on a better connection."
+        is java.net.ConnectException ->
+            "The server refused the connection. Check the Project URL, and that the " +
+                "Supabase project is not paused."
+        else -> {
+            val why = (caught.message ?: caught.javaClass.simpleName).take(120)
+            "Could not reach the server ($why). Check the connection."
         }
     }
 

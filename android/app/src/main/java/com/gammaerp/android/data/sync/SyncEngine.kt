@@ -57,7 +57,9 @@ class SyncEngine @Inject constructor(
         prefs.setSyncConnection(url, anonKey)
     }
 
-    suspend fun signIn(email: String, password: String, createAccount: Boolean) {
+    // HTTPS runs on the IO dispatcher: on the main thread Android refuses the
+    // connection and the failure used to surface as "Could not reach the server".
+    suspend fun signIn(email: String, password: String, createAccount: Boolean) = withContext(Dispatchers.IO) {
         val settings = prefs.syncSnapshot()
         requireConfigured(settings)
         if (!email.contains("@")) throw SyncException("Enter the email address for this account.")
@@ -79,7 +81,7 @@ class SyncEngine @Inject constructor(
         }
     }
 
-    suspend fun createShop(name: String): String {
+    suspend fun createShop(name: String): String = withContext(Dispatchers.IO) {
         val settings = prefs.syncSnapshot()
         val session = validSession(settings)
         val client = SupabaseClient(settings.url, settings.anonKey)
@@ -89,10 +91,10 @@ class SyncEngine @Inject constructor(
         prefs.setSyncShop(shopId, index, owner = true)
         prefs.setSyncCursor("", "")
         store.transaction { db -> raiseIdFloor(db, index) }
-        return shopId
+        shopId
     }
 
-    suspend fun joinShop(code: String) {
+    suspend fun joinShop(code: String) = withContext(Dispatchers.IO) {
         val clean = code.trim()
         if (!clean.matches(Regex("[0-9a-fA-F-]{36}"))) {
             throw SyncException("That shop code does not look right. Copy the whole code.")
