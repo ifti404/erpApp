@@ -20,17 +20,13 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.gammaerp.android"
+        // The install this machine can update. The old com.gammaerp.android
+        // package is abandoned: its key is gone, so Android refuses its updates.
+        applicationId = "com.gammaerp.android.shop"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.6.4"
-        // An install left over from an older build is signed with a key this
-        // machine no longer has, so Android refuses every update to it. Adding
-        // -Pgammaerp.appIdSuffix=.shop installs 1.6.2 as a second app instead.
-        (project.findProperty("gammaerp.appIdSuffix") as String?)
-            ?.takeIf { it.isNotBlank() }
-            ?.let { applicationIdSuffix = it }
+        versionCode = 13
+        versionName = "1.6.5"
         vectorDrawables { useSupportLibrary = true }
     }
 
