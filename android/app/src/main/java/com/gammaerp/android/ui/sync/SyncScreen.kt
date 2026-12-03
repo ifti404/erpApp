@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +63,9 @@ fun SyncScreen(
 
     var url by rememberSaveable(state.settings.url) { mutableStateOf(state.settings.url) }
     var anonKey by rememberSaveable(state.settings.anonKey) { mutableStateOf(state.settings.anonKey) }
+    // The key is hidden by default: the screen can be looked at over a shoulder,
+    // and the key is the one thing here that lets someone else talk to the project.
+    var revealKey by remember { mutableStateOf(false) }
     var email by rememberSaveable(state.settings.email) { mutableStateOf(state.settings.email) }
     // Never saved in instance state: a password has no business in a saved bundle.
     var password by remember { mutableStateOf("") }
@@ -172,7 +176,17 @@ fun SyncScreen(
                     onValueChange = { anonKey = it },
                     label = { Text("Public anon key") },
                     singleLine = true,
+                    visualTransformation = if (revealKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    trailingIcon = {
+                        TextButton(onClick = { revealKey = !revealKey }) {
+                            Text(if (revealKey) "Hide" else "Show")
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(10.dp))
