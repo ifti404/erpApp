@@ -374,7 +374,7 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "About") {
-                Text("GammaERP 1.6.3", style = MaterialTheme.typography.bodyMedium)
+                Text("GammaERP 1.6.4", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Works completely offline. No account, no server, and no data leaves this phone unless you export it.",

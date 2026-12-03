@@ -212,7 +212,9 @@ class SupabaseClient(
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) throw SyncException(explain(status, text), status)
+            if (status !in 200..299) {
+                throw SyncException(explain(status, text, "$method ${path.substringBefore('?')}"), status)
+            }
             return text
         } catch (sync: SyncException) {
             throw sync
@@ -241,13 +243,20 @@ class SupabaseClient(
         }
     }
 
-    private fun explain(status: Int, body: String): String {
+    private fun explain(status: Int, body: String, where: String = ""): String {
         val json = runCatching { JSONObject(body) }.getOrNull()
         val detail = json?.optString("error_description").orEmpty()
             .ifBlank { json?.optString("message").orEmpty() }
             .ifBlank { json?.optString("msg").orEmpty() }
             .ifBlank { json?.optString("hint").orEmpty() }
             .ifBlank { body.take(160) }
+        // The failing request and the server's own words, so a refusal can be traced
+        // instead of guessed at. It is the owner's own project, so nothing sensitive.
+        val trace = listOfNotNull(
+            where.ifBlank { null },
+            "HTTP $status",
+            detail.ifBlank { null },
+        ).joinToString(" · ")
         return when {
             detail.contains("Invalid login credentials", ignoreCase = true) -> "Wrong email or password."
             detail.contains("already registered", ignoreCase = true) -> "That email already has an account. Sign in instead."
@@ -258,11 +267,12 @@ class SupabaseClient(
             detail.contains("relation", ignoreCase = true) && detail.contains("does not exist", ignoreCase = true) ->
                 "The server is missing its tables. Run the setup SQL once in Supabase."
             detail.contains("row-level security", ignoreCase = true) ->
-                "The server refused that for this account. Check the setup SQL was run in full."
+                "The server refused that for this account. Check the setup SQL was run in full. ($trace)"
             status == 401 -> "The session expired. Sign in again."
-            status == 403 || status == 404 -> "That shop code was not found, or it is not shared with this account."
+            status == 403 || status == 404 ->
+                "That shop code was not found, or it is not shared with this account. ($trace)"
             status >= 500 -> "The server had a problem. Try again in a moment."
-            else -> detail.ifBlank { "The server refused that ($status)." }
+            else -> detail.ifBlank { "The server refused that." } + " ($trace)"
         }
     }
 }
