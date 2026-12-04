@@ -243,6 +243,8 @@ data class Sale(
     val extraChargeCents: Long = 0,
     /** The courier payout reference copied onto every order that payout settled. */
     val payoutRef: String = "",
+    /** The courier's own tracking number for this parcel; blank until the courier gives one. */
+    val trackingId: String = "",
     /** Saved name that means "the customer collects it", so it is never a courier order. */
     val selfPickupPartner: String = "Self Pickup",
 ) {
@@ -254,6 +256,42 @@ data class Sale(
     val isInTransit: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.IN_TRANSIT
     val isOnHold: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.HOLD
     val displayName: String get() = customerName?.takeIf { it.isNotBlank() } ?: "Walk-in"
+
+    /**
+     * The statuses the owner may pick next. Paid can be chosen by hand only for a
+     * self pickup order; a courier order becomes paid when its payout is recorded,
+     * because that is the moment the courier cash actually reaches the shop.
+     */
+    val nextStatuses: List<DeliveryStatus>
+        get() {
+            if (isReversed || payoutId != null) return emptyList()
+            val flow = if (isCourierDelivery) {
+                when (deliveryStatus) {
+                    DeliveryStatus.PENDING -> listOf(DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED)
+                    DeliveryStatus.IN_TRANSIT -> listOf(DeliveryStatus.DELIVERED)
+                    DeliveryStatus.DELIVERED -> emptyList()
+                    DeliveryStatus.HOLD ->
+                        listOf(DeliveryStatus.PENDING, DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED)
+                    // A courier order with nothing to collect is already paid, but it still travels.
+                    DeliveryStatus.PAID ->
+                        if (codCents == 0L) listOf(DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED) else emptyList()
+                    else -> emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            val hold = if (deliveryStatus in setOf(DeliveryStatus.PENDING, DeliveryStatus.IN_TRANSIT, DeliveryStatus.DELIVERED)) {
+                listOf(DeliveryStatus.HOLD)
+            } else {
+                emptyList()
+            }
+            val paid = if (!isCourierDelivery && deliveryStatus != DeliveryStatus.PAID) {
+                listOf(DeliveryStatus.PAID)
+            } else {
+                emptyList()
+            }
+            return (flow + hold + paid).distinct()
+        }
 }
 
 /** One row from the global search: an order, customer, supplier or product. */
@@ -351,6 +389,8 @@ data class Purchase(
     val accountName: String = "",
     val channelName: String = "",
     val note: String = "",
+    /** File name of the payment proof kept in the app's private proofs folder. */
+    val proofPath: String = "",
     val items: List<PurchaseItem> = emptyList(),
 )
 
@@ -379,6 +419,8 @@ data class Expense(
     val accountName: String = "",
     val channelName: String = "",
     val note: String = "",
+    /** File name of the payment proof kept in the app's private proofs folder. */
+    val proofPath: String = "",
 ) {
     val netCents: Long get() = amountCents - discountCents + chargeCents
 }
@@ -418,6 +460,8 @@ data class CourierPayout(
     val accountName: String = "",
     val channelName: String = "",
     val note: String = "",
+    /** The orders this payout settled, so their tracking numbers stay visible. */
+    val orders: List<Sale> = emptyList(),
 )
 
 data class CourierDayLine(

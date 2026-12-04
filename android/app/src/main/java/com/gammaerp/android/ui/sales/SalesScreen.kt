@@ -427,6 +427,20 @@ internal fun SaleCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // The courier handles stay on the card, not only inside the detail.
+                    val references = listOfNotNull(
+                        sale.trackingId.takeIf { it.isNotBlank() }?.let { "Track $it" },
+                        sale.payoutRef.takeIf { it.isNotBlank() }?.let { "Payout $it" },
+                    )
+                    if (references.isNotEmpty()) {
+                        Text(
+                            references.joinToString("  ·  "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
@@ -575,12 +589,22 @@ private fun SaleDetailSheet(
         )
         Spacer(Modifier.height(10.dp))
         if (!sale.isReversed) {
+            val statuses = listOf(sale.deliveryStatus) + sale.nextStatuses
             DropdownField(
                 label = "Status",
-                options = DeliveryStatus.entries.filter { it !in setOf(DeliveryStatus.RETURNED, DeliveryStatus.CANCELLED) },
+                options = statuses,
                 selected = sale.deliveryStatus,
                 optionLabel = { it.label },
                 onSelect = onStatus,
+            )
+            Text(
+                if (sale.isCourierDelivery) {
+                    "Courier order: mark it in transit, delivered or on hold here. It becomes paid only when you record the courier payout."
+                } else {
+                    "Self pickup: mark it paid once the customer has handed over the money."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -650,6 +674,9 @@ private fun SaleDetailSheet(
             KeyValueRow("Total", money(sale.totalCents), emphasize = true)
             KeyValueRow("Advance paid", money(sale.advanceCents))
             KeyValueRow("Cash on delivery", money(sale.codCents))
+            val collected = sale.advanceCents + sale.codCents
+            if (collected > sale.totalCents) KeyValueRow("Collected above total", money(collected - sale.totalCents))
+            if (sale.trackingId.isNotBlank()) KeyValueRow("Courier tracking ID", sale.trackingId)
             if (sale.payoutRef.isNotBlank()) KeyValueRow("Payout ref", sale.payoutRef)
             if (sale.dueCents > 0) {
                 KeyValueRow(
@@ -685,12 +712,13 @@ private fun SaleDetailSheet(
 }
 
 @Composable
-private fun SaleEditSheet(sale: Sale, methods: List<String>, products: List<Product>, busy: Boolean, onDismiss: () -> Unit, onSave: (List<SaleEditLine>, String, String, String, String, Long, Long, Long, Long, String, String) -> Unit) {
+private fun SaleEditSheet(sale: Sale, methods: List<String>, products: List<Product>, busy: Boolean, onDismiss: () -> Unit, onSave: (List<SaleEditLine>, String, String, String, String, Long, Long, Long, Long, String, String, String) -> Unit) {
     val lines = remember(sale.id) { mutableStateListOf<EditLine>().apply { sale.items.forEach { add(EditLine(it.productId ?: -1, it.variantId, it.name, it.variantLabel, it.qty.toString(), it.unitPriceCents, it.unitCostCents)) } } }
     var name by remember(sale.id) { mutableStateOf(sale.customerName.orEmpty()) }
     var phone by remember(sale.id) { mutableStateOf(sale.customerPhone) }
     var address by remember(sale.id) { mutableStateOf(sale.customerAddress) }
     var method by remember(sale.id) { mutableStateOf(sale.deliveryMethod) }
+    var tracking by remember(sale.id) { mutableStateOf(sale.trackingId) }
     var note by remember(sale.id) { mutableStateOf(sale.note) }
     var createdAt by remember(sale.id) { mutableStateOf(sale.createdAt) }
     var discount by remember(sale.id) { mutableStateOf(String.format(java.util.Locale.US, "%.2f", sale.discountCents / 100.0)) }
@@ -705,7 +733,7 @@ private fun SaleEditSheet(sale: Sale, methods: List<String>, products: List<Prod
     val codCents = parseAmount(cod) ?: 0L
     FormSheet(title = "Edit ${sale.orderLabel}", onDismiss = onDismiss, primaryLabel = "Save changes", busy = busy,
         primaryEnabled = lines.isNotEmpty() && advanceCents + codCents <= total,
-        onPrimary = { onSave(lines.filter { it.productId > 0 && (it.qty.toIntOrNull() ?: 0) > 0 }.map { SaleEditLine(it.productId, it.qty.toInt(), it.variantId, it.unitPriceCents, it.unitCostCents) }, name, phone, address, method, parseAmount(discount) ?: 0L, parseAmount(deliveryCharge) ?: 0L, advanceCents, codCents, note, createdAt) }) {
+        onPrimary = { onSave(lines.filter { it.productId > 0 && (it.qty.toIntOrNull() ?: 0) > 0 }.map { SaleEditLine(it.productId, it.qty.toInt(), it.variantId, it.unitPriceCents, it.unitCostCents) }, name, phone, address, method, parseAmount(discount) ?: 0L, parseAmount(deliveryCharge) ?: 0L, advanceCents, codCents, note, createdAt, tracking) }) {
         Spacer(Modifier.height(12.dp))
         TransactionDateTimeField(createdAt, onChange = { createdAt = it })
         Spacer(Modifier.height(10.dp))
@@ -748,6 +776,15 @@ private fun SaleEditSheet(sale: Sale, methods: List<String>, products: List<Prod
         OutlinedTextField(address, { address = it }, label = { Text("Address") }, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(8.dp))
         DropdownField("Courier partner", listOf("") + methods, method, { it.ifBlank { "Self pickup / no courier" } }, { method = it })
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            tracking,
+            { tracking = it },
+            label = { Text("Courier tracking ID") },
+            placeholder = { Text("The number the courier gave you") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Spacer(Modifier.height(8.dp))
         OutlinedTextField(note, { note = it }, label = { Text("Note") }, modifier = Modifier.fillMaxWidth())
     }

@@ -69,6 +69,7 @@ class ExpensesViewModel @Inject constructor(
         accountId: Int?,
         channelId: Int?,
         createdAt: String,
+        proofPath: String,
     ) {
         if (category.isBlank()) {
             _state.update { it.copy(formError = "Choose a category.") }
@@ -90,6 +91,7 @@ class ExpensesViewModel @Inject constructor(
                     note = note,
                     discountCents = discountCents,
                     chargeCents = chargeCents,
+                    proofPath = proofPath,
                     flow = MoneyFlow(
                         accountId = account?.id,
                         accountName = account?.name.orEmpty(),

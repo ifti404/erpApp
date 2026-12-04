@@ -657,29 +657,106 @@ class LocalStoreTest {
     }
 
     @Test
-    fun extraChargeIsInsideTotalAndCod() = runBlocking {
+    fun codCanBeMoreThanTheOrderTotal() = runBlocking {
         val rice = product(price = 5_000, cost = 3_000, stock = 10)
         val sale = store.createSale(
             items = listOf(rice.id to 1),
             deliveryMethod = "Steadfast",
             discountCents = 0,
             advanceCents = 1_000,
-            // The form sends the COD it showed; it is not derived for a blank field.
-            codCents = 4_500,
+            // The courier collects a round 4,800 although only 4,200 was unpaid.
+            codCents = 4_800,
             note = "",
             customerId = null,
             newCustomer = NewParty(name = "Rahim"),
             deliveryChargeCents = 200,
-            extraChargeCents = 300,
         )
-        assertEquals(300L, sale.extraChargeCents)
-        assertEquals(5_500L, sale.totalCents) // 5000 + 200 delivery + 300 extra
-        assertEquals(4_500L, sale.codCents) // everything unpaid is COD, extra included
-        assertEquals(2_500L, sale.profitCents) // profit is total - cost, extra is revenue
+        assertEquals(5_200L, sale.totalCents) // 5000 + 200 delivery
+        assertEquals(4_800L, sale.codCents) // no longer clamped to the unpaid part
+        assertEquals(0L, sale.dueCents)
+        assertEquals(2_200L, sale.profitCents)
 
         val reloaded = store.sales().sales.first { it.id == sale.id }
-        assertEquals(300L, reloaded.extraChargeCents)
-        assertEquals(5_500L, reloaded.totalCents)
+        assertEquals(4_800L, reloaded.codCents)
+        assertEquals(0L, reloaded.dueCents)
+    }
+
+    @Test
+    fun courierOrderCannotBeMarkedPaidByHand() = runBlocking {
+        val sale = courierSale()
+        try {
+            store.setSaleDeliveryStatus(sale.id, DeliveryStatus.PAID)
+            fail("expected the courier payment guard")
+        } catch (expected: StoreException) {
+            assertTrue(expected.message.orEmpty().contains("courier payout"))
+        }
+        assertEquals(DeliveryStatus.PENDING, store.sales().sales.first { it.id == sale.id }.deliveryStatus)
+
+        store.setSaleDeliveryStatus(sale.id, DeliveryStatus.IN_TRANSIT)
+        store.setSaleDeliveryStatus(sale.id, DeliveryStatus.DELIVERED)
+        assertEquals(DeliveryStatus.DELIVERED, store.sales().sales.first { it.id == sale.id }.deliveryStatus)
+    }
+
+    @Test
+    fun selfPickupOrderCanBeMarkedPaid() = runBlocking {
+        val rice = product(price = 5_000, cost = 3_000, stock = 10)
+        val sale = store.createSale(
+            items = listOf(rice.id to 1),
+            deliveryMethod = "Self Pickup",
+            discountCents = 0,
+            advanceCents = 0,
+            codCents = 5_000,
+            note = "",
+            customerId = null,
+            newCustomer = NewParty(name = "Karim"),
+        )
+        assertEquals(DeliveryStatus.PENDING, sale.deliveryStatus)
+        store.setSaleDeliveryStatus(sale.id, DeliveryStatus.PAID)
+        assertEquals(DeliveryStatus.PAID, store.sales().sales.first { it.id == sale.id }.deliveryStatus)
+    }
+
+    @Test
+    fun payoutRefusesASelfPickupOrder() = runBlocking {
+        val rice = product(price = 5_000, cost = 3_000, stock = 10)
+        val sale = store.createSale(
+            items = listOf(rice.id to 1),
+            deliveryMethod = "Self Pickup",
+            discountCents = 0,
+            advanceCents = 0,
+            codCents = 5_000,
+            note = "",
+            customerId = null,
+            newCustomer = NewParty(name = "Karim"),
+        )
+        try {
+            store.createPayout(method = "Self Pickup", orderIds = listOf(sale.id), amountCents = 5_000, chargeCents = 0, note = "")
+            fail("expected a self pickup payout guard")
+        } catch (expected: StoreException) {
+            assertTrue(expected.message.orEmpty().contains("self pickup"))
+        }
+    }
+
+    @Test
+    fun trackingIdTravelsToTheOrderAndItsPayout() = runBlocking {
+        val rice = product(price = 10_000, cost = 4_000, stock = 20)
+        val sale = store.createSale(
+            items = listOf(rice.id to 1),
+            deliveryMethod = "Steadfast",
+            discountCents = 0,
+            advanceCents = 0,
+            codCents = 10_000,
+            note = "",
+            customerId = null,
+            newCustomer = NewParty(name = "Karim"),
+            trackingId = "STF-1234",
+        )
+        assertEquals("STF-1234", sale.trackingId)
+        assertEquals("STF-1234", store.sales().sales.first { it.id == sale.id }.trackingId)
+        assertEquals("STF-1234", store.courier().awaiting.first { it.id == sale.id }.trackingId)
+
+        store.createPayout(method = "Steadfast", orderIds = listOf(sale.id), amountCents = 10_000, chargeCents = 0, note = "")
+        val payout = store.courier().payouts.first()
+        assertEquals(listOf("STF-1234"), payout.orders.map { it.trackingId })
     }
 
     private suspend fun courierSale(deliveryCharge: Long = 0): Sale = store.createSale(

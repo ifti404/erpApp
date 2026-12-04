@@ -207,7 +207,6 @@ class SellViewModel @Inject constructor(
         deliveryMethod: String,
         discountCents: Long,
         deliveryChargeCents: Long,
-        extraChargeCents: Long,
         advanceCents: Long,
         codCents: Long,
         note: String,
@@ -248,7 +247,6 @@ class SellViewModel @Inject constructor(
                     customerId = matchedCustomer?.id,
                     newCustomer = newCustomer,
                     deliveryChargeCents = deliveryChargeCents,
-                    extraChargeCents = extraChargeCents,
                     createdAt = createdAt,
                     flow = MoneyFlow(
                         accountId = account?.id,

@@ -872,8 +872,8 @@ class LocalStore @Inject constructor(
         newCustomer: NewParty?,
         chargeCents: Long = 0,
         deliveryChargeCents: Long = 0,
-        /** A separate charge beside delivery; it sits inside the total and inside COD. */
-        extraChargeCents: Long = 0,
+        /** The courier's tracking number, shown on the order, its detail and its payout. */
+        trackingId: String = "",
         flow: MoneyFlow = MoneyFlow(),
         createdAt: String? = null,
     ): Sale = write { db ->
@@ -903,14 +903,15 @@ class LocalStore @Inject constructor(
         val discount = minOf(maxOf(0, discountCents), subtotal)
         val charge = maxOf(0, chargeCents)
         val deliveryCharge = maxOf(0, deliveryChargeCents)
-        val extraCharge = maxOf(0, extraChargeCents)
-        // The courier collects the extra charge as part of COD, so it is inside both numbers.
-        val total = subtotal - discount + charge + deliveryCharge + extraCharge
+        val total = subtotal - discount + charge + deliveryCharge
         val cost = lines.sumOf { it.product.costCents * it.qty }
         val orderNo = nextOrderNo(db)
         val advance = minOf(total, maxOf(0, advanceCents))
-        val cod = minOf(maxOf(0, total - advance), maxOf(0, codCents))
-        val due = total - advance - cod
+        // COD may be more than what is still unpaid: a courier often collects a
+        // round figure, or cash on top of the goods. Nothing is refunded here, so
+        // the order is simply settled with no due.
+        val cod = maxOf(0, codCents)
+        val due = maxOf(0, total - advance - cod)
         val now = transactionTimestamp(createdAt)
 
         var resolvedCustomerId = customerId
@@ -983,13 +984,13 @@ class LocalStore @Inject constructor(
             put("subtotal_cents", subtotal)
             put("discount_cents", discount)
             put("delivery_charge_cents", deliveryCharge)
-            put("extra_charge_cents", extraCharge)
             put("charge_cents", charge)
             put("total_cents", total)
             putFlow(flow)
             put("advance_cents", advance)
             put("cod_cents", cod)
             put("cost_cents", cost)
+            put("tracking_id", trackingId.trim().take(60))
             // Nothing left to collect: the order starts out as Paid.
             put("delivery_status", if (due == 0L && cod == 0L) "PAID" else "PENDING")
             put("note", note.trim().take(240))
@@ -1058,7 +1059,6 @@ class LocalStore @Inject constructor(
             subtotalCents = subtotal,
             discountCents = discount,
             deliveryChargeCents = deliveryCharge,
-            extraChargeCents = extraCharge,
             chargeCents = charge,
             totalCents = total,
             advanceCents = advance,
@@ -1066,6 +1066,7 @@ class LocalStore @Inject constructor(
             dueCents = due,
             costCents = cost,
             note = note.trim().take(240),
+            trackingId = trackingId.trim().take(60),
             items = mapped,
         )
     }
@@ -1153,11 +1154,27 @@ class LocalStore @Inject constructor(
             if (sale.payoutId != null) throw StoreException("This order is already paid out; its status cannot be changed to ${status.label.lowercase()}.")
             throw StoreException("Use the return or cancel action so stock is restored safely.")
         }
+        if (status == sale.deliveryStatus) return@write
+        if (status == DeliveryStatus.PAID && sale.isCourierDelivery) {
+            throw StoreException(
+                "${sale.orderLabel} goes out with ${sale.deliveryMethod}. Record the courier payout to mark it paid — " +
+                    "that is the only way courier cash is confirmed.",
+            )
+        }
+        if (sale.payoutId != null) {
+            throw StoreException("${sale.orderLabel} is already paid out, so its status is final.")
+        }
+        if (status !in sale.nextStatuses) {
+            val next = sale.nextStatuses.joinToString(", ") { it.label }.ifBlank { "nothing" }
+            throw StoreException(
+                "${sale.orderLabel} is ${sale.deliveryStatus.label.lowercase()}; from here you can set $next.",
+            )
+        }
         db.execSQL("UPDATE sales SET delivery_status = ? WHERE id = ?", arrayOf<Any?>(status.name, id))
         logActivity(db, "status", "sale", id, status.label)
     }
 
-    suspend fun updateSaleInfo(id: String, customerName: String, phone: String, address: String, deliveryMethod: String, note: String, createdAt: String) = write { db ->
+    suspend fun updateSaleInfo(id: String, customerName: String, phone: String, address: String, deliveryMethod: String, note: String, createdAt: String, trackingId: String = "") = write { db ->
         val sale = db.rawQuery("SELECT * FROM sales WHERE id = ?", arrayOf(id)).use { c -> if (c.moveToFirst()) c.toSale() else null }
             ?: throw StoreException("Order not found.")
         if (sale.isReversed) throw StoreException("A closed order cannot be edited.")
@@ -1165,6 +1182,7 @@ class LocalStore @Inject constructor(
         val values = ContentValues().apply {
             put("customer_name", customerName.trim().take(120)); put("customer_phone", phone.trim().take(40))
             put("customer_address", address.trim().take(240)); put("delivery_method", deliveryMethod.trim().take(40))
+            put("tracking_id", trackingId.trim().take(60))
             put("note", note.trim().take(240)); put("created_at", transactionTimestamp(createdAt))
         }
         db.update("sales", values, "id = ?", arrayOf(id))
@@ -1173,7 +1191,7 @@ class LocalStore @Inject constructor(
     suspend fun updateSale(
         id: String, lines: List<SaleEditLine>, customerName: String, phone: String, address: String,
         deliveryMethod: String, discountCents: Long, deliveryChargeCents: Long, advanceCents: Long,
-        codCents: Long, note: String, createdAt: String,
+        codCents: Long, note: String, createdAt: String, trackingId: String = "",
     ) = write { db ->
         val sale = db.rawQuery("SELECT * FROM sales WHERE id = ?", arrayOf(id)).use { c -> if (c.moveToFirst()) c.toSale() else null }
             ?: throw StoreException("Order not found.")
@@ -1235,13 +1253,15 @@ class LocalStore @Inject constructor(
         val extra = maxOf(0, sale.extraChargeCents)
         val total = subtotal - discount + maxOf(0, sale.chargeCents) + delivery + extra
         val advance = advanceCents.coerceIn(0, total)
-        val cod = codCents.coerceIn(0, total - advance)
-        val due = total - advance - cod
+        // COD is allowed above the unpaid part; the excess is simply settled cash.
+        val cod = maxOf(0, codCents)
+        val due = maxOf(0, total - advance - cod)
         val values = ContentValues().apply {
             put("customer_name", customerName.trim().take(120)); put("customer_phone", phone.trim().take(40)); put("customer_address", address.trim().take(240))
             put("delivery_method", deliveryMethod.trim().take(40)); put("discount_cents", discount); put("delivery_charge_cents", delivery)
             put("subtotal_cents", subtotal)
             put("total_cents", total); put("advance_cents", advance); put("cod_cents", cod); put("cost_cents", drafts.sumOf { it.unitCostCents * it.qty })
+            put("tracking_id", trackingId.trim().take(60))
             put("payment_method", if (due > 0) "credit" else if (cod > 0) "cod" else "cash")
             put("note", note.trim().take(240)); put("created_at", transactionTimestamp(createdAt))
         }
@@ -1323,6 +1343,8 @@ class LocalStore @Inject constructor(
         newSupplier: NewParty?,
         discountCents: Long = 0,
         chargeCents: Long = 0,
+        /** File name of the payment proof the owner attached, if any. */
+        proofPath: String = "",
         flow: MoneyFlow = MoneyFlow(),
         createdAt: String? = null,
     ): Purchase = write { db ->
@@ -1382,6 +1404,7 @@ class LocalStore @Inject constructor(
             put("charge_cents", charge)
             putFlow(flow)
             put("note", note.trim().take(240))
+            put("proof_path", proofPath.trim().take(200))
         }
         db.insertOrThrow("purchases", null, purchaseValues)
 
@@ -1439,6 +1462,7 @@ class LocalStore @Inject constructor(
             accountName = flow.accountName,
             channelName = flow.channelName,
             note = note.trim().take(240),
+            proofPath = proofPath.trim().take(200),
             items = mapped,
         )
     }
@@ -1487,6 +1511,8 @@ class LocalStore @Inject constructor(
         note: String,
         discountCents: Long = 0,
         chargeCents: Long = 0,
+        /** File name of the payment proof the owner attached, if any. */
+        proofPath: String = "",
         flow: MoneyFlow = MoneyFlow(),
         createdAt: String? = null,
     ) = write { db ->
@@ -1502,6 +1528,7 @@ class LocalStore @Inject constructor(
             put("charge_cents", maxOf(0, chargeCents))
             putFlow(flow)
             put("note", note.trim().take(240))
+            put("proof_path", proofPath.trim().take(200))
         }
         db.insertOrThrow("expenses", null, values)
     }
@@ -1526,6 +1553,12 @@ class LocalStore @Inject constructor(
                 codCents = entry.codCents + sale.codCents,
             )
         }
+        val settledOrders = db.rawQuery(
+            """SELECT s.*, COALESCE(NULLIF(s.customer_name, ''), c.name, '') AS resolved_name
+               FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
+               WHERE s.payout_id IS NOT NULL
+               ORDER BY s.id ASC""",
+        ).rows { it.toSale() }.groupBy { it.payoutId.orEmpty() }
         val payouts = db.rawQuery(
             """SELECT p.*, COALESCE(SUM(s.cod_cents), 0) AS settled,
                       COALESCE(SUM(s.delivery_charge_cents), 0) AS delivery_charges, COUNT(s.id) AS order_count
@@ -1563,6 +1596,7 @@ class LocalStore @Inject constructor(
                 accountName = cursor.text("account_name"),
                 channelName = cursor.text("channel_name"),
                 note = cursor.text("note"),
+                orders = settledOrders[cursor.text("id")].orEmpty(),
             )
         }
         CourierData(
@@ -1601,6 +1635,9 @@ class LocalStore @Inject constructor(
         var deliveryTotal = 0L
         sales.forEach { sale ->
             if (sale.payoutId != null) throw StoreException("${sale.orderLabel} was already settled.")
+            if (!sale.isCourierDelivery) {
+                throw StoreException("${sale.orderLabel} is a self pickup order. Collect the cash and mark it paid instead.")
+            }
             if (sale.deliveryMethod != cleanMethod) throw StoreException("${sale.orderLabel} is not a $cleanMethod order.")
             if (sale.codCents <= 0) throw StoreException("${sale.orderLabel} has no COD to settle.")
             codTotal += sale.codCents
@@ -1670,6 +1707,7 @@ class LocalStore @Inject constructor(
             accountName = flow.accountName,
             channelName = flow.channelName,
             note = note.trim().take(240),
+            orders = sales,
         )
     }
 
@@ -2709,6 +2747,7 @@ class LocalStore @Inject constructor(
             note = text("note"),
             payoutId = textOrNull("payout_id"),
             payoutRef = textOrNull("payout_ref").orEmpty(),
+            trackingId = textOrNull("tracking_id").orEmpty(),
             selfPickupPartner = selfPickupPartner,
             reversedAt = textOrNull("reversed_at"),
             reversalKind = text("reversal_kind"),
@@ -2752,6 +2791,7 @@ class LocalStore @Inject constructor(
         accountName = text("account_name"),
         channelName = text("channel_name"),
         note = text("note"),
+        proofPath = textOrNull("proof_path").orEmpty(),
     )
 
     private fun Cursor.toPurchaseItem(): PurchaseItem = PurchaseItem(
@@ -2772,6 +2812,7 @@ class LocalStore @Inject constructor(
         accountName = text("account_name"),
         channelName = text("channel_name"),
         note = text("note"),
+        proofPath = textOrNull("proof_path").orEmpty(),
     )
 
     private fun Cursor.toMovement(): Movement = Movement(

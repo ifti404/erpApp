@@ -244,6 +244,28 @@ private fun PayoutRow(payout: CourierPayout) {
         if (open) {
             Spacer(Modifier.height(8.dp))
             KeyValueRow("Reference", payout.payoutRef.ifBlank { "No ref" })
+            if (payout.orders.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text("Orders in this payout", style = MaterialTheme.typography.titleSmall)
+                payout.orders.forEach { order ->
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                order.orderLabel + " · " + money(order.codCents),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "Tracking " + order.trackingId.ifBlank { "not recorded" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             KeyValueRow("COD collected", money(payout.codCents))
             KeyValueRow("Delivery charges", "−" + money(payout.deliveryChargeCents))
             KeyValueRow("Service fee", "−" + money(payout.serviceFeeCents))
@@ -371,7 +393,8 @@ private fun PayoutSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${formatDate(order.createdAt)} · delivery ${money(order.deliveryChargeCents)}",
+                        "${formatDate(order.createdAt)} · delivery ${money(order.deliveryChargeCents)}" +
+                            if (order.trackingId.isNotBlank()) " · track ${order.trackingId}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

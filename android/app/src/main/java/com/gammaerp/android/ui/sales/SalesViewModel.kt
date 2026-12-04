@@ -159,12 +159,12 @@ class SalesViewModel @Inject constructor(
         viewModelScope.launch { _state.update { it.copy(editProducts = api.products(includeInactive = true)) } }
     }
     fun closeEdit() = _state.update { it.copy(editing = null, editProducts = emptyList()) }
-    fun saveEdit(lines: List<SaleEditLine>, customerName: String, phone: String, address: String, deliveryMethod: String, discount: Long, delivery: Long, advance: Long, cod: Long, note: String, createdAt: String) {
+    fun saveEdit(lines: List<SaleEditLine>, customerName: String, phone: String, address: String, deliveryMethod: String, discount: Long, delivery: Long, advance: Long, cod: Long, note: String, createdAt: String, trackingId: String) {
         val sale = _state.value.editing ?: return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             try {
-                api.updateSale(sale.id, lines, customerName, phone, address, deliveryMethod, discount, delivery, advance, cod, note, createdAt)
+                api.updateSale(sale.id, lines, customerName, phone, address, deliveryMethod, discount, delivery, advance, cod, note, createdAt, trackingId)
                 _state.update { it.copy(busy = false, editing = null, notice = "${sale.orderLabel} updated") }
                 load()
             } catch (caught: Exception) {

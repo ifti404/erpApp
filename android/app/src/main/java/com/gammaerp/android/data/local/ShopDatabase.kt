@@ -18,6 +18,9 @@ import javax.inject.Singleton
  * Version 9 adds the sync outbox. Triggers record every changed row, so the
  * existing write paths stay untouched and an offline phone can replay them
  * later. Nothing about the money columns changes.
+ *
+ * Version 10 adds the courier tracking number on an order and the payment proof
+ * file names on purchases and expenses.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -97,6 +100,11 @@ class ShopDatabase @Inject constructor(
             // A shop that has been in use has rows the server has never seen; the
             // first sync uploads them from the live table, so nothing is lost.
         }
+        if (oldVersion < 10) {
+            COLUMNS_V10.forEach { (table, columns) ->
+                columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
+            }
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -106,7 +114,7 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 9
+        const val VERSION = 10
 
         /**
          * Everything the two phones share. Each entry is a table and the column
@@ -238,6 +246,13 @@ class ShopDatabase @Inject constructor(
             "Salary",
             "Marketing",
             "Other",
+        )
+
+        /** Version 10: the courier tracking number and the payment proof files. */
+        private val COLUMNS_V10 = listOf(
+            "sales" to listOf("tracking_id TEXT NOT NULL DEFAULT ''"),
+            "purchases" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
+            "expenses" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
         )
 
         /** Version 8: a separate sale charge and the courier payout reference. */
@@ -444,6 +459,7 @@ class ShopDatabase @Inject constructor(
                  note TEXT NOT NULL DEFAULT '',
                  extra_charge_cents INTEGER NOT NULL DEFAULT 0,
                  payout_ref TEXT NOT NULL DEFAULT '',
+                 tracking_id TEXT NOT NULL DEFAULT '',
                  payout_id TEXT
                  ,delivery_status TEXT NOT NULL DEFAULT 'PENDING'
                )""",
@@ -495,7 +511,8 @@ class ShopDatabase @Inject constructor(
                  account_name TEXT NOT NULL DEFAULT '',
                  channel_id INTEGER,
                  channel_name TEXT NOT NULL DEFAULT '',
-                 note TEXT NOT NULL DEFAULT ''
+                 note TEXT NOT NULL DEFAULT '',
+                 proof_path TEXT NOT NULL DEFAULT ''
                )""",
             """CREATE TABLE IF NOT EXISTS purchase_items (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -530,7 +547,8 @@ class ShopDatabase @Inject constructor(
                  account_name TEXT NOT NULL DEFAULT '',
                  channel_id INTEGER,
                  channel_name TEXT NOT NULL DEFAULT '',
-                 note TEXT NOT NULL DEFAULT ''
+                 note TEXT NOT NULL DEFAULT '',
+                 proof_path TEXT NOT NULL DEFAULT ''
                )""",
             """CREATE TABLE IF NOT EXISTS courier_payouts (
                  id TEXT PRIMARY KEY,

@@ -1,5 +1,6 @@
 package com.gammaerp.android.ui.purchases
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,12 +40,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.NewParty
 import com.gammaerp.android.data.Product
+import com.gammaerp.android.data.local.ProofFiles
 import com.gammaerp.android.data.Purchase
 import com.gammaerp.android.data.PurchaseLineInput
 import com.gammaerp.android.data.Supplier
@@ -59,6 +62,7 @@ import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.CountField
 import com.gammaerp.android.ui.components.FlowPills
 import com.gammaerp.android.ui.components.PrimaryFab
+import com.gammaerp.android.ui.components.ProofField
 import com.gammaerp.android.ui.components.DropdownField
 import com.gammaerp.android.ui.components.EmptyState
 import com.gammaerp.android.ui.components.ErrorState
@@ -179,6 +183,7 @@ fun PurchasesScreen(
 
 @Composable
 private fun PurchaseCard(purchase: Purchase) {
+    val context = LocalContext.current
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -229,6 +234,15 @@ private fun PurchaseCard(purchase: Purchase) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (purchase.proofPath.isNotBlank()) {
+                TextButton(onClick = {
+                    if (!ProofFiles.open(context, purchase.proofPath)) {
+                        Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
+                    }
+                }) {
+                    Text("View payment proof")
+                }
+            }
         }
     }
 }
@@ -242,7 +256,7 @@ private fun PurchaseSheet(
     busy: Boolean,
     formError: String?,
     onDismiss: () -> Unit,
-    onSave: (List<PurchaseLineInput>, Long, String, Int?, NewParty?, Long, Long, Int?, Int?, String) -> Unit,
+    onSave: (List<PurchaseLineInput>, Long, String, Int?, NewParty?, Long, Long, Int?, Int?, String, String) -> Unit,
 ) {
     var existingSupplier by remember { mutableStateOf(true) }
     var supplier by remember { mutableStateOf<Supplier?>(suppliers.firstOrNull()) }
@@ -259,6 +273,7 @@ private fun PurchaseSheet(
     var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
     var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
     var channelId by remember { mutableStateOf<Int?>(null) }
+    var proof by remember { mutableStateOf("") }
 
     val subtotal = lines.sumOf { it.qty * it.unitCostCents }
     val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, subtotal)
@@ -283,6 +298,7 @@ private fun PurchaseSheet(
                 accountId,
                 channelId,
                 createdAt,
+                proof,
             )
         },
         primaryEnabled = lines.isNotEmpty(),
@@ -453,6 +469,8 @@ private fun PurchaseSheet(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        Spacer(Modifier.height(12.dp))
+        ProofField(value = proof, onPicked = { proof = it }, onCleared = { proof = "" })
         Spacer(Modifier.height(12.dp))
         KeyValueRow("Items", money(subtotal))
         if (discountCents > 0) KeyValueRow("Discount", "− ${money(discountCents)}")

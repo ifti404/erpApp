@@ -275,13 +275,12 @@ private fun OrderSheet(
     onClearCustomer: () -> Unit,
     onAccount: (Int?) -> Unit,
     onChannel: (Int?) -> Unit,
-    onSubmit: (String, Long, Long, Long, Long, Long, String, NewParty, String) -> Unit,
+    onSubmit: (String, Long, Long, Long, Long, String, NewParty, String) -> Unit,
 ) {
     val methods = state.deliveryMethods
     var delivery by remember(methods) { mutableStateOf(methods.firstOrNull().orEmpty()) }
     var discount by remember { mutableStateOf("") }
     var deliveryCharge by remember { mutableStateOf("") }
-    var extraCharge by remember { mutableStateOf("") }
     var advance by remember { mutableStateOf("") }
     var codText by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
@@ -302,12 +301,13 @@ private fun OrderSheet(
     val subtotal = state.subtotalCents
     val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, subtotal)
     val deliveryChargeCents = parseAmount(deliveryCharge) ?: 0L
-    val extraChargeCents = parseAmount(extraCharge) ?: 0L
-    val total = subtotal - discountCents + deliveryChargeCents + extraChargeCents
+    val total = subtotal - discountCents + deliveryChargeCents
     val advanceCents = (parseAmount(advance) ?: 0L).coerceIn(0L, total)
-    val defaultCod = total - advanceCents
-    val codCents = if (codText.isBlank()) defaultCod else (parseAmount(codText) ?: 0L).coerceIn(0L, defaultCod)
-    val dueCents = total - advanceCents - codCents
+    val defaultCod = (total - advanceCents).coerceAtLeast(0)
+    // COD may be typed above the total: the courier just collects that much cash.
+    val codCents = if (codText.isBlank()) defaultCod else (parseAmount(codText) ?: 0L)
+    val dueCents = (total - advanceCents - codCents).coerceAtLeast(0)
+    val collectedAboveTotal = (advanceCents + codCents - total).coerceAtLeast(0)
 
     FormSheet(
         title = "Current order",
@@ -318,7 +318,6 @@ private fun OrderSheet(
                 delivery,
                 discountCents,
                 deliveryChargeCents,
-                extraChargeCents,
                 advanceCents,
                 codCents,
                 note.trim(),
@@ -466,13 +465,6 @@ private fun OrderSheet(
         )
         Spacer(Modifier.height(10.dp))
         AmountField(
-            label = "Extra charge",
-            value = extraCharge,
-            onValueChange = { extraCharge = it },
-            hint = "Added to the total and collected with the COD.",
-        )
-        Spacer(Modifier.height(10.dp))
-        AmountField(
             label = "Advance paid",
             value = advance,
             onValueChange = { advance = it },
@@ -484,7 +476,7 @@ private fun OrderSheet(
             value = codText,
             onValueChange = { codText = it },
             placeholder = plainAmount(defaultCod),
-            hint = "Defaults to everything still unpaid.",
+            hint = "Defaults to everything still unpaid. It can be more than the total.",
         )
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
@@ -499,10 +491,12 @@ private fun OrderSheet(
         KeyValueRow("Subtotal", money(subtotal))
         if (discountCents > 0) KeyValueRow("Discount", "− ${money(discountCents)}")
         if (deliveryChargeCents > 0) KeyValueRow("Delivery charge", "+ ${money(deliveryChargeCents)}")
-        if (extraChargeCents > 0) KeyValueRow("Extra charge", "+ ${money(extraChargeCents)}")
         KeyValueRow("Total", money(total), emphasize = true)
         KeyValueRow("Advance", money(advanceCents))
         KeyValueRow("Cash on delivery", money(codCents))
+        if (collectedAboveTotal > 0) {
+            KeyValueRow("Collected above total", money(collectedAboveTotal))
+        }
         if (dueCents > 0) {
             KeyValueRow(
                 "Left unpaid",

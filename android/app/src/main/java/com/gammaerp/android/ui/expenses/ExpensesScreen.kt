@@ -1,5 +1,6 @@
 package com.gammaerp.android.ui.expenses
 
+import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,10 +36,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.WalletData
+import com.gammaerp.android.data.local.ProofFiles
 import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
@@ -47,6 +51,7 @@ import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.DropdownField
 import com.gammaerp.android.ui.components.FlowPills
 import com.gammaerp.android.ui.components.PrimaryFab
+import com.gammaerp.android.ui.components.ProofField
 import com.gammaerp.android.ui.components.EmptyState
 import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.FormSheet
@@ -125,6 +130,7 @@ fun ExpensesScreen(
                 }
             }
             items(shown, key = { it.id }) { expense ->
+                val context = LocalContext.current
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -152,6 +158,15 @@ fun ExpensesScreen(
                                 channelName = expense.channelName,
                                 chargeCents = expense.chargeCents,
                             )
+                            if (expense.proofPath.isNotBlank()) {
+                                TextButton(onClick = {
+                                    if (!ProofFiles.open(context, expense.proofPath)) {
+                                        Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }) {
+                                    Text("View payment proof")
+                                }
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(money(expense.netCents), style = MaterialTheme.typography.titleMedium)
@@ -180,7 +195,7 @@ private fun ExpenseSheet(
     busy: Boolean,
     formError: String?,
     onDismiss: () -> Unit,
-    onSave: (String, Long, String, Long, Long, Int?, Int?, String) -> Unit,
+    onSave: (String, Long, String, Long, Long, Int?, Int?, String, String) -> Unit,
 ) {
     var category by remember(categories) { mutableStateOf(categories.firstOrNull().orEmpty()) }
     var amount by remember { mutableStateOf("") }
@@ -190,6 +205,7 @@ private fun ExpenseSheet(
     var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
     var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
     var channelId by remember { mutableStateOf<Int?>(null) }
+    var proof by remember { mutableStateOf("") }
     val amountCents = parseAmount(amount) ?: 0L
     val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, amountCents)
     val chargeCents = parseAmount(charge) ?: 0L
@@ -199,7 +215,7 @@ private fun ExpenseSheet(
         onDismiss = onDismiss,
         primaryLabel = "Save expense",
         onPrimary = {
-            onSave(category, amountCents, note.trim(), discountCents, chargeCents, accountId, channelId, createdAt)
+            onSave(category, amountCents, note.trim(), discountCents, chargeCents, accountId, channelId, createdAt, proof)
         },
         primaryEnabled = amountCents > 0 && category.isNotBlank(),
         busy = busy,
@@ -264,6 +280,8 @@ private fun ExpenseSheet(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+        Spacer(Modifier.height(12.dp))
+        ProofField(value = proof, onPicked = { proof = it }, onCleared = { proof = "" })
         if (formError != null) {
             Spacer(Modifier.height(8.dp))
             Text(formError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)

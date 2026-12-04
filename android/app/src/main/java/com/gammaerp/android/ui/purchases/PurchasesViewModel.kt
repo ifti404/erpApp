@@ -145,6 +145,7 @@ class PurchasesViewModel @Inject constructor(
         accountId: Int?,
         channelId: Int?,
         createdAt: String,
+        proofPath: String,
     ) {
         if (items.isEmpty()) {
             _state.update { it.copy(formError = "Add at least one product to the purchase.") }
@@ -164,6 +165,7 @@ class PurchasesViewModel @Inject constructor(
                     newSupplier = newSupplier,
                     discountCents = discountCents,
                     chargeCents = chargeCents,
+                    proofPath = proofPath,
                     flow = MoneyFlow(
                         accountId = account?.id,
                         accountName = account?.name.orEmpty(),
