@@ -119,6 +119,24 @@ fun SettingsScreen(
                 ) { Text("Save shop details") }
             }
 
+            SectionCard(title = "Feedback") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Vibration feedback", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "A subtle tap when you press buttons and rows.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = chrome.vibrationEnabled, onCheckedChange = chrome.onVibrationEnabled)
+                }
+            }
+
             SectionCard(title = "App lock") {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -374,7 +392,7 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "About") {
-                Text("GammaERP 1.7.0", style = MaterialTheme.typography.bodyMedium)
+                Text("GammaERP 1.8.0", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Works completely offline. No account, no server, and no data leaves this phone unless you export it.",

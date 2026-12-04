@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,6 +31,7 @@ data class AppUiState(
     val ownerName: String = "",
     val profilePhoto: String = "",
     val lockEnabled: Boolean = false,
+    val vibrationEnabled: Boolean = true,
     val dataWarning: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.TEAL,
@@ -50,6 +52,7 @@ class AppViewModel @Inject constructor(
     private val error = MutableStateFlow<String?>(null)
     private val photo = MutableStateFlow("")
     private val lockEnabled = MutableStateFlow(false)
+    private val vibrationEnabled = MutableStateFlow(true)
     private val dataWarning = MutableStateFlow<String?>(null)
     private val setupNeeded = MutableStateFlow(false)
 
@@ -62,6 +65,7 @@ class AppViewModel @Inject constructor(
         error,
         photo,
         lockEnabled,
+        vibrationEnabled,
         dataWarning,
         setupNeeded,
     ) { values ->
@@ -73,12 +77,13 @@ class AppViewModel @Inject constructor(
         val message = values[5] as String?
         AppUiState(
             loading = isLoading,
-            setupNeeded = values[9] as Boolean,
+            setupNeeded = values[10] as Boolean,
             shopName = shop?.shopName.orEmpty(),
             ownerName = shop?.ownerName.orEmpty(),
             profilePhoto = values[6] as String,
             lockEnabled = values[7] as Boolean,
-            dataWarning = values[8] as String?,
+            vibrationEnabled = values[8] as Boolean,
+            dataWarning = values[9] as String?,
             themeMode = theme,
             colorPalette = palette,
             busy = isBusy,
@@ -96,6 +101,7 @@ class AppViewModel @Inject constructor(
             setupNeeded.value = runCatching { store.needsSetup() }.getOrDefault(false)
             photo.value = runCatching { store.profileInfo()?.photoPath.orEmpty() }.getOrDefault("")
             lockEnabled.value = runCatching { store.flag("app_lock") == "1" }.getOrDefault(false)
+            vibrationEnabled.value = runCatching { prefs.vibrationEnabled.first() }.getOrDefault(true)
             loading.value = false
             // A weekly integrity check is cheap here: the file is a few MB at most.
             val sound = runCatching { store.integrityOk() }.getOrDefault(true)
@@ -178,6 +184,11 @@ class AppViewModel @Inject constructor(
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        vibrationEnabled.value = enabled
+        viewModelScope.launch { prefs.setVibrationEnabled(enabled) }
     }
 
     fun setColorPalette(palette: ColorPalette) {

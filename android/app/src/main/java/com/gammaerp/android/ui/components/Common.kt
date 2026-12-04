@@ -176,6 +176,7 @@ fun ScreenScaffold(
                     }
                 },
                 actions = {
+                    BalanceTopButton()
                     actions()
                     com.gammaerp.android.ui.search.SearchActionButton()
                     ProfileMenuButton()

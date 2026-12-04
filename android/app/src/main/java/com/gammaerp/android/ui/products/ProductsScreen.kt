@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -86,11 +87,13 @@ import com.gammaerp.android.ui.components.Tone
 import com.gammaerp.android.ui.components.pressScale
 
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun ProductsScreen(
     viewModel: ProductsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+
 
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -103,11 +106,16 @@ fun ProductsScreen(
         snackbarHostState = snackbar,
         floatingActionButton = { PrimaryFab("New product", viewModel::openCreate) },
     ) { padding ->
-        LazyColumn(
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.loading,
+            onRefresh = { viewModel.load() },
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
             item(key = "search") {
                 OutlinedTextField(
                     value = state.query,
@@ -170,6 +178,7 @@ fun ProductsScreen(
                     modifier = Modifier.animateItem(),
                 )
             }
+            }
         }
     }
 
@@ -220,8 +229,9 @@ private fun ProductCard(product: Product, onClick: () -> Unit, modifier: Modifie
             Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (product.imageUri.isNotBlank()) {
-                ProductThumbnail(product.imageUri, Modifier.size(48.dp))
+            val firstImage = product.imageUri.split(',').firstOrNull()?.trim().orEmpty()
+            if (firstImage.isNotBlank()) {
+                ProductThumbnail(firstImage, Modifier.size(48.dp))
                 Spacer(Modifier.width(10.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -288,6 +298,17 @@ private fun ProductDetailSheet(
             KeyValueRow("In stock", product.stock.toString(), emphasize = true)
             KeyValueRow("Low-stock alert at", product.lowStock.toString())
             KeyValueRow("Margin per unit", money(product.priceCents - product.costCents))
+        }
+        val images = product.imageUri.split(',').map { it.trim() }.filter { it.isNotBlank() }
+        if (images.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            SectionCard(title = "Photos") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    images.forEach { uri ->
+                        ProductThumbnail(uri, Modifier.size(72.dp))
+                    }
+                }
+            }
         }
         if (product.variants.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
@@ -368,13 +389,13 @@ private fun ProductEditor(
     var lowStock by remember(product) { mutableStateOf((product?.lowStock ?: 5).toString()) }
     var openingStock by remember(product) { mutableStateOf("") }
     var active by remember(product) { mutableStateOf(product?.active ?: true) }
-    var imageUri by remember(product) { mutableStateOf(product?.imageUri.orEmpty()) }
+    var imageUris = remember(product) { mutableStateListOf<String>().apply { product?.imageUri?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { add(it) } } }
     val variants = remember(product) { mutableStateListOf<VariantDraft>().apply { product?.variants?.forEach { add(VariantDraft(it.label, it.sku, it.stock.toString(), it.attributes, it.id)) } } }
     val context = LocalContext.current
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { uri ->
             runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            imageUri = uri.toString()
+            imageUris.add(uri.toString())
         }
     }
 
@@ -393,7 +414,7 @@ private fun ProductEditor(
                     lowStock = lowStock.toIntOrNull() ?: 5,
                     active = active,
                     openingStock = openingStock.toIntOrNull() ?: 0,
-                    imageUri = imageUri,
+                    imageUri = imageUris.joinToString(","),
                     variants = variants.map { ProductVariantInput(it.label, it.sku, it.stock.toIntOrNull() ?: 0, it.attributes, it.id) },
                 ),
             )
@@ -401,10 +422,19 @@ private fun ProductEditor(
         primaryEnabled = name.isNotBlank(),
         busy = busy,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (imageUri.isNotBlank()) ProductThumbnail(imageUri, Modifier.size(72.dp))
-            TextButton(onClick = { imagePicker.launch(arrayOf("image/*")) }) { Text(if (imageUri.isBlank()) "Add product photo" else "Change photo") }
-            if (imageUri.isNotBlank()) TextButton(onClick = { imageUri = "" }) { Text("Remove") }
+        Column {
+            if (imageUris.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    imageUris.forEachIndexed { index, uri ->
+                        Box {
+                            ProductThumbnail(uri, Modifier.size(72.dp))
+                            TextButton(onClick = { imageUris.removeAt(index) }, modifier = Modifier.align(Alignment.TopEnd)) { Text("×") }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            TextButton(onClick = { imagePicker.launch(arrayOf("image/*")) }) { Text(if (imageUris.isEmpty()) "Add product photos" else "Add more photos") }
         }
         OutlinedTextField(
             value = name,

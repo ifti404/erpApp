@@ -41,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -57,6 +58,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,6 +99,7 @@ fun DashboardScreen(
     var showRangePicker by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
 
+
     LaunchedEffect(state.syncMessage) {
         val message = state.syncMessage ?: return@LaunchedEffect
         snackbar.showSnackbar(message)
@@ -106,32 +109,6 @@ fun DashboardScreen(
     ScreenScaffold(
         title = "Dashboard",
         snackbarHostState = snackbar,
-        actions = {
-            Surface(
-                onClick = { showBalances = true },
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primaryContainer,
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        money(state.wallets.totalBalanceCents),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                    )
-                }
-            }
-        },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = { showCreate = true },
@@ -142,11 +119,16 @@ fun DashboardScreen(
     ) { padding ->
         // Hoisted: sections play their entrance once per visit, not per scroll.
         val entrance = rememberEntranceMemory()
-        LazyColumn(
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = state.loading,
+            onRefresh = { viewModel.load() },
             modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             item(key = "range") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     AssistChip(
@@ -161,16 +143,6 @@ fun DashboardScreen(
                         },
                     )
                 }
-            }
-
-            item(key = "shared-shop") {
-                SharedShopCard(
-                    sync = state.sharedShop,
-                    syncing = state.syncing,
-                    onOpen = { onNavigate(Routes.SYNC) },
-                    onSync = viewModel::syncNow,
-                    modifier = Modifier.sectionAppear(entrance, "shared-shop"),
-                )
             }
 
             if (state.error != null) {
@@ -207,6 +179,7 @@ fun DashboardScreen(
                         modifier = Modifier.sectionAppear(entrance, "debtors", 4),
                     )
                 }
+            }
             }
         }
     }

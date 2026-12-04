@@ -107,8 +107,10 @@ private fun SignedInApp(state: AppUiState, viewModel: AppViewModel) {
         shopName = state.shopName,
         themeMode = state.themeMode,
         colorPalette = state.colorPalette,
+        vibrationEnabled = state.vibrationEnabled,
         onThemeMode = viewModel::setThemeMode,
         onColorPalette = viewModel::setColorPalette,
+        onVibrationEnabled = viewModel::setVibrationEnabled,
         onOpenSettings = { nav.navigate(Routes.SETTINGS) },
         onOpenBackup = { nav.navigate(Routes.BACKUP) },
         onOpenExpenses = { nav.navigate(Routes.expenses()) },
@@ -158,7 +160,6 @@ private data class ExtraDestination(
 )
 
 private val extraDestinations = listOf(
-    ExtraDestination(Routes.SYNC, "Shared shop", "Use one shop on two phones", Icons.Filled.Sync),
     ExtraDestination(Routes.parties(), "Customers & suppliers", "Manage customers and suppliers", Icons.Filled.People),
     ExtraDestination(Routes.purchases(), "Purchases", "Stock and suppliers", Icons.Filled.LocalShipping),
     ExtraDestination(Routes.expenses(), "Expenses", "Rent, transport, packaging", Icons.Filled.ReceiptLong),

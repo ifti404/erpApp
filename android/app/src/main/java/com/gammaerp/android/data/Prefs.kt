@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -25,6 +26,7 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
         val THEME = stringPreferencesKey("theme_mode")
         val PALETTE = stringPreferencesKey("color_palette")
         val KPI = stringPreferencesKey("kpi_mode")
+        val VIBRATION = booleanPreferencesKey("vibration_enabled")
 
         val SYNC_URL = stringPreferencesKey("sync_url")
         val SYNC_ANON_KEY = stringPreferencesKey("sync_anon_key")
@@ -47,6 +49,8 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
         if (it[Keys.KPI] == KpiMode.AMOUNT.name) KpiMode.AMOUNT else KpiMode.COUNT
     }
 
+    val vibrationEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.VIBRATION] ?: true }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME] = mode.name }
     }
@@ -57,6 +61,10 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
 
     suspend fun setKpiMode(mode: KpiMode) {
         context.dataStore.edit { it[Keys.KPI] = mode.name }
+    }
+
+    suspend fun setVibrationEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VIBRATION] = enabled }
     }
 
     /* ------------------------------------------------------------------ sync */

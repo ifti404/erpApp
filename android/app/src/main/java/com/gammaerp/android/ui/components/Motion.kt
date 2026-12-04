@@ -20,9 +20,11 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import com.gammaerp.android.domain.money
+import com.gammaerp.android.ui.LocalAppChrome
 
 /**
  * Press feedback for a tappable surface: it shrinks slightly while a finger is
@@ -34,6 +36,8 @@ import com.gammaerp.android.domain.money
  */
 @Composable
 fun Modifier.pressScale(pressedScale: Float = 0.97f): Modifier {
+    val context = LocalContext.current
+    val vibrationEnabled = LocalAppChrome.current.vibrationEnabled
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
@@ -48,6 +52,7 @@ fun Modifier.pressScale(pressedScale: Float = 0.97f): Modifier {
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false)
                 pressed = true
+                hapticTap(context, vibrationEnabled)
                 // Returns when the finger lifts, or null once the gesture
                 // becomes a scroll, so the scale never sticks.
                 waitForUpOrCancellation()
