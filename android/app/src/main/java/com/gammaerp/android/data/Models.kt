@@ -355,6 +355,19 @@ data class Payment(
     val channelName: String = "",
 )
 
+data class OtherPayment(
+    val id: String = "",
+    val direction: String = "IN",
+    val amountCents: Long = 0,
+    val chargeCents: Long = 0,
+    val accountName: String = "",
+    val channelName: String = "",
+    val note: String = "",
+    val createdAt: String = "",
+) {
+    val netCents: Long get() = if (direction == "IN") amountCents - chargeCents else amountCents + chargeCents
+}
+
 data class CustomerDetail(
     val customer: Customer = Customer(),
     val creditTotalCents: Long = 0,

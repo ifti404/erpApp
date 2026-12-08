@@ -6,7 +6,13 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 
-/** Subtle tap feedback, gated by the user's setting. */
+/**
+ * Subtle tap feedback, gated by the user's setting.
+ *
+ * The old version asked for a 12 ms buzz at the lowest documented amplitude,
+ * which most phones simply do not produce. A predefined click (29+) or a short
+ * 22 ms pulse is what the panel actually renders.
+ */
 fun hapticTap(context: Context, enabled: Boolean = true) {
     if (!enabled) return
     val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -17,6 +23,11 @@ fun hapticTap(context: Context, enabled: Boolean = true) {
     } ?: return
     if (!vibrator.hasVibrator()) return
     runCatching {
-        vibrator.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
+        val effect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)
+        } else {
+            VibrationEffect.createOneShot(22, VibrationEffect.DEFAULT_AMPLITUDE)
+        }
+        vibrator.vibrate(effect)
     }
 }

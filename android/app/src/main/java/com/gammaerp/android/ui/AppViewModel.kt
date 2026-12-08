@@ -9,6 +9,7 @@ import com.gammaerp.android.data.ColorPalette
 import com.gammaerp.android.data.local.AutoBackup
 import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.data.local.ShopProfile
+import com.gammaerp.android.data.sync.SyncEngine
 import com.gammaerp.android.ui.auth.SetupDraft
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -33,6 +34,13 @@ data class AppUiState(
     val lockEnabled: Boolean = false,
     val vibrationEnabled: Boolean = true,
     val dataWarning: String? = null,
+    /** Bumped after any local write or sync, so open screens reload themselves. */
+    val dataRevision: Int = 0,
+    /** What the top-bar sync button shows. */
+    val syncJoined: Boolean = false,
+    val syncPending: Int = 0,
+    val syncBusy: Boolean = false,
+    val syncMessage: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.TEAL,
     val busy: Boolean = false,
@@ -43,6 +51,7 @@ data class AppUiState(
 class AppViewModel @Inject constructor(
     private val store: LocalStore,
     private val prefs: Prefs,
+    private val syncEngine: SyncEngine,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
@@ -55,6 +64,12 @@ class AppViewModel @Inject constructor(
     private val vibrationEnabled = MutableStateFlow(true)
     private val dataWarning = MutableStateFlow<String?>(null)
     private val setupNeeded = MutableStateFlow(false)
+    private val syncJoined = MutableStateFlow(false)
+    private val syncPending = MutableStateFlow(0)
+    private val syncBusy = MutableStateFlow(false)
+    private val syncMessage = MutableStateFlow<String?>(null)
+    /** Auto-sync runs at most every 90 s, so opening sheets does not hammer the server. */
+    private var lastAutoSyncAt = 0L
 
     val state: StateFlow<AppUiState> = combine(
         profile,
@@ -68,6 +83,11 @@ class AppViewModel @Inject constructor(
         vibrationEnabled,
         dataWarning,
         setupNeeded,
+        store.dataChanges,
+        syncJoined,
+        syncPending,
+        syncBusy,
+        syncMessage,
     ) { values ->
         val shop = values[0] as ShopProfile?
         val theme = values[1] as ThemeMode
@@ -84,6 +104,11 @@ class AppViewModel @Inject constructor(
             lockEnabled = values[7] as Boolean,
             vibrationEnabled = values[8] as Boolean,
             dataWarning = values[9] as String?,
+            dataRevision = (values[11] as Long).toInt(),
+            syncJoined = values[12] as Boolean,
+            syncPending = values[13] as Int,
+            syncBusy = values[14] as Boolean,
+            syncMessage = values[15] as String?,
             themeMode = theme,
             colorPalette = palette,
             busy = isBusy,
@@ -109,6 +134,12 @@ class AppViewModel @Inject constructor(
                 dataWarning.value = "The shop file did not pass its check. Export a backup now."
             }
             runCatching { autoBackupIfDue() }
+        }
+        viewModelScope.launch {
+            prefs.sync.collect { settings ->
+                syncJoined.value = settings.joined
+                if (settings.joined) refreshPending()
+            }
         }
         viewModelScope.launch {
             store.shopChanges.drop(1).collect {
@@ -197,5 +228,68 @@ class AppViewModel @Inject constructor(
 
     fun dismissError() {
         error.value = null
+    }
+
+    /* ------------------------------------------------------------------ sync */
+
+    private suspend fun refreshPending() {
+        syncPending.value = runCatching { syncEngine.pendingCount() }.getOrDefault(0)
+    }
+
+    /** The header button: one tap sends and receives, then says what happened. */
+    fun syncNow() {
+        if (syncBusy.value) return
+        viewModelScope.launch {
+            if (!prefs.syncSnapshot().joined) {
+                syncMessage.value = "Set up the shared shop first."
+                return@launch
+            }
+            syncBusy.value = true
+            try {
+                val outcome = syncEngine.syncNow()
+                val sent = if (outcome.pushed == 1) "1 change sent" else "${outcome.pushed} changes sent"
+                val got = if (outcome.pulled == 0) "nothing new" else "${outcome.pulled} rows received"
+                syncMessage.value = "$sent, $got"
+                lastAutoSyncAt = System.currentTimeMillis()
+            } catch (caught: Exception) {
+                syncMessage.value = caught.message ?: "Could not reach the server."
+            } finally {
+                syncBusy.value = false
+                refreshPending()
+            }
+        }
+    }
+
+    /**
+     * Quiet sync when the app comes back to the front: the other phone's work
+     * shows up without anyone pressing a button. Failures stay silent — the
+     * header button is there when the user wants to know why.
+     */
+    fun maybeAutoSync() {
+        viewModelScope.launch {
+            val settings = prefs.syncSnapshot()
+            syncJoined.value = settings.joined
+            if (!settings.joined || syncBusy.value) return@launch
+            val now = System.currentTimeMillis()
+            if (now - lastAutoSyncAt < AUTO_SYNC_INTERVAL_MS) return@launch
+            lastAutoSyncAt = now
+            syncBusy.value = true
+            try {
+                syncEngine.syncNow()
+            } catch (_: Exception) {
+                // Offline is the normal case; keep the numbers on the phone.
+            } finally {
+                syncBusy.value = false
+                refreshPending()
+            }
+        }
+    }
+
+    fun clearSyncMessage() {
+        syncMessage.value = null
+    }
+
+    private companion object {
+        const val AUTO_SYNC_INTERVAL_MS = 90_000L
     }
 }

@@ -18,7 +18,13 @@ class BalanceViewModel @Inject constructor(
     private val _wallets = MutableStateFlow(WalletData())
     val wallets: StateFlow<WalletData> = _wallets.asStateFlow()
 
-    init { refresh() }
+    init {
+        refresh()
+        // Every sale, payment or sync changes this number while the bar stays put.
+        viewModelScope.launch {
+            store.dataChanges.collect { refresh() }
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {

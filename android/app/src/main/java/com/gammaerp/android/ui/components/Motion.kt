@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -37,7 +38,7 @@ import com.gammaerp.android.ui.LocalAppChrome
 @Composable
 fun Modifier.pressScale(pressedScale: Float = 0.97f): Modifier {
     val context = LocalContext.current
-    val vibrationEnabled = LocalAppChrome.current.vibrationEnabled
+    val vibrationEnabled by rememberUpdatedState(LocalAppChrome.current.vibrationEnabled)
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,

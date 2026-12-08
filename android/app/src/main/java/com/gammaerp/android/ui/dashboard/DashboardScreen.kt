@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.ChevronRight
@@ -27,28 +26,20 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
-import androidx.compose.material3.Surface
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
@@ -58,18 +49,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.DashboardData
-import com.gammaerp.android.data.SalesRange
-import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.quantityLabel
-import com.gammaerp.android.ui.LocalAppChrome
 import com.gammaerp.android.ui.components.EmptyState
 import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.LoadingState
@@ -95,16 +82,8 @@ fun DashboardScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     ReloadOnResume(viewModel::load)
     var showCreate by rememberSaveable { mutableStateOf(false) }
-    var showBalances by rememberSaveable { mutableStateOf(false) }
     var showRangePicker by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-
-
-    LaunchedEffect(state.syncMessage) {
-        val message = state.syncMessage ?: return@LaunchedEffect
-        snackbar.showSnackbar(message)
-        viewModel.clearSyncMessage()
-    }
 
     ScreenScaffold(
         title = "Dashboard",
@@ -119,16 +98,11 @@ fun DashboardScreen(
     ) { padding ->
         // Hoisted: sections play their entrance once per visit, not per scroll.
         val entrance = rememberEntranceMemory()
-        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-            isRefreshing = state.loading,
-            onRefresh = { viewModel.load() },
+        LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
             item(key = "range") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     AssistChip(
@@ -156,7 +130,7 @@ fun DashboardScreen(
             } else {
                 val data = state.data ?: return@LazyColumn
                 item(key = "kpis") {
-                    DashboardKpis(data, state.range, Modifier.sectionAppear(entrance, "kpis"))
+                    DashboardKpis(data, Modifier.sectionAppear(entrance, "kpis"))
                 }
                 item(key = "trend") {
                     TrendCard(data, Modifier.sectionAppear(entrance, "trend", 1))
@@ -181,7 +155,6 @@ fun DashboardScreen(
                 }
             }
             }
-        }
     }
 
     if (showCreate) {
@@ -192,15 +165,6 @@ fun DashboardScreen(
                 onNavigate(route)
             },
         )
-    }
-    if (showBalances) {
-        androidx.compose.material3.ModalBottomSheet(onDismissRequest = { showBalances = false }) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-                Text("Balances", style = MaterialTheme.typography.titleLarge)
-                Spacer(Modifier.height(12.dp))
-                AccountBalancesCard(state.wallets.accounts)
-            }
-        }
     }
     if (showRangePicker) {
         ModalBottomSheet(onDismissRequest = { showRangePicker = false }) {
@@ -214,99 +178,7 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun SharedShopCard(
-    sync: com.gammaerp.android.ui.dashboard.SharedShopState,
-    syncing: Boolean,
-    onOpen: () -> Unit,
-    onSync: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SectionCard(
-        title = "Shared shop",
-        modifier = modifier,
-        action = {
-            TextButton(onClick = onOpen) {
-                Text(if (sync.joined) "Open" else "Set up", style = MaterialTheme.typography.labelMedium)
-            }
-        },
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Filled.Sync,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (sync.joined) "Two phones, one shop" else "Use this shop on a second phone",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    when {
-                        !sync.configured -> "Connect once and both phones share the same records."
-                        !sync.joined -> "Server saved. Sign in to finish linking this phone."
-                        sync.lastSyncAt.isBlank() -> "Not synced on this phone yet."
-                        else -> "Last sync ${formatDateTime(sync.lastSyncAt)}"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            if (sync.joined) {
-                if (sync.pending > 0) {
-                    StatusChip("${sync.pending} waiting", Tone.WARNING)
-                } else {
-                    StatusChip("Up to date", Tone.SUCCESS)
-                }
-            }
-        }
-        if (sync.joined) {
-            Spacer(Modifier.height(10.dp))
-            Button(
-                onClick = onSync,
-                enabled = !syncing,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                val waiting = if (sync.pending > 0) " · ${sync.pending} waiting" else ""
-                Text(if (syncing) "Syncing…" else "Sync now$waiting")
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountBalancesCard(accounts: List<com.gammaerp.android.data.WalletAccount>) {
-    SectionCard(title = "Money accounts") {
-        if (accounts.isEmpty()) {
-            Text("Add an account in Settings", style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            accounts.forEach { account ->
-                androidx.compose.material3.Card(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .55f)),
-                ) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            account.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(money(account.balanceCents), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DashboardKpis(data: DashboardData, range: SalesRange, modifier: Modifier = Modifier) {
+private fun DashboardKpis(data: DashboardData, modifier: Modifier = Modifier) {
     val totals = data.totals
     StatGrid(
         modifier = modifier,

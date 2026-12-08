@@ -285,7 +285,7 @@ fun SyncScreen(
             SectionCard(title = "What syncs") {
                 Text(
                     "Products and stock, customers, suppliers, orders, payments, purchases, expenses, " +
-                        "courier payouts, accounts, transfers, day closes and the shop details.",
+                        "other payments, courier payouts, accounts, transfers and the shop details.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

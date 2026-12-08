@@ -25,9 +25,9 @@ object Routes {
     const val PROFILE = "profile"
     const val ACTIVITY = "activity"
     const val SEARCH = "search"
-    const val DAY_CLOSE = "dayclose"
     const val COURIER = "courier"
     const val TRANSFERS = "transfers"
+    const val OTHER_PAYMENTS = "other_payments"
     const val CUSTOMER_DETAIL = "parties/customer/{id}"
     const val SUPPLIER_DETAIL = "parties/supplier/{id}"
 

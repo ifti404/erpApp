@@ -18,6 +18,7 @@ import com.gammaerp.android.data.Expense
 import com.gammaerp.android.data.ExpensePage
 import com.gammaerp.android.data.KpiMode
 import com.gammaerp.android.data.Movement
+import com.gammaerp.android.data.OtherPayment
 import com.gammaerp.android.data.NewParty
 import com.gammaerp.android.data.Payment
 import com.gammaerp.android.data.Product
@@ -112,6 +113,13 @@ class LocalStore @Inject constructor(
     private val _shopRevision = MutableStateFlow(0)
     val shopChanges: StateFlow<Int> = _shopRevision.asStateFlow()
 
+    /**
+     * Bumped after every write, sync included. Screens listen to it so a pull
+     * from the other phone shows up without leaving the screen.
+     */
+    private val _dataRevision = MutableStateFlow(0L)
+    val dataChanges: StateFlow<Long> = _dataRevision.asStateFlow()
+
     /* ------------------------------------------------------------- plumbing */
 
     /**
@@ -145,6 +153,7 @@ class LocalStore @Inject constructor(
                 val result = block(db)
                 db.setTransactionSuccessful()
                 revision += 1
+                _dataRevision.value = revision
                 result
             } finally {
                 db.endTransaction()
@@ -2240,6 +2249,8 @@ class LocalStore @Inject constructor(
                              WHERE sp.account_id = a.id), 0)
                  - COALESCE((SELECT SUM(e.amount_cents - e.discount_cents + e.charge_cents)
                              FROM expenses e WHERE e.account_id = a.id), 0)
+                 + COALESCE((SELECT SUM(op.amount_cents - op.charge_cents) FROM other_payments op WHERE op.account_id = a.id AND op.direction = 'IN'), 0)
+                 - COALESCE((SELECT SUM(op.amount_cents + op.charge_cents) FROM other_payments op WHERE op.account_id = a.id AND op.direction = 'OUT'), 0)
                  - COALESCE((SELECT SUM(t.amount_cents) FROM transfers t
                              WHERE t.from_account_id = a.id), 0) AS balance
                FROM accounts a ORDER BY a.name COLLATE NOCASE ASC""",
@@ -2287,6 +2298,48 @@ class LocalStore @Inject constructor(
         )
     }
 
+    suspend fun otherPayments(limit: Int = 200): List<OtherPayment> = read { db ->
+        db.rawQuery(
+            "SELECT * FROM other_payments ORDER BY created_at DESC, id DESC LIMIT ?",
+            arrayOf(minOf(500, maxOf(1, limit)).toString()),
+        ).rows { cursor ->
+            OtherPayment(
+                id = cursor.text("id"),
+                direction = cursor.text("direction").ifBlank { "IN" },
+                amountCents = cursor.long("amount_cents"),
+                chargeCents = cursor.long("charge_cents"),
+                accountName = cursor.text("account_name"),
+                channelName = cursor.text("channel_name"),
+                note = cursor.text("note"),
+                createdAt = cursor.text("created_at"),
+            )
+        }
+    }
+
+    suspend fun addOtherPayment(
+        direction: String,
+        amountCents: Long,
+        chargeCents: Long,
+        flow: MoneyFlow = MoneyFlow(),
+        note: String = "",
+        createdAt: String? = null,
+    ): String = write { db ->
+        if (amountCents <= 0) throw StoreException("Enter an amount greater than zero.")
+        val dir = if (direction.equals("OUT", true)) "OUT" else "IN"
+        val id = nextTransactionId(db, if (dir == "IN") "OIN" else "OOU", "other_payments")
+        val values = ContentValues().apply {
+            put("id", id)
+            put("created_at", transactionTimestamp(createdAt))
+            put("direction", dir)
+            put("amount_cents", amountCents)
+            put("charge_cents", maxOf(0, chargeCents))
+            putFlow(flow)
+            put("note", note.trim().take(160))
+        }
+        db.insertOrThrow("other_payments", null, values)
+        id
+    }
+
     suspend fun transfers(limit: Int = 100): List<Transfer> = read { db -> readTransfers(db, limit) }
 
     suspend fun cashflow(limit: Int = 10_000): List<CashflowEntry> = read { db ->
@@ -2302,6 +2355,13 @@ class LocalStore @Inject constructor(
         }
         db.rawQuery("SELECT p.id, p.created_at, p.amount_cents, p.account_name, p.note, p.method, p.charge_cents, c.name AS party FROM payments p LEFT JOIN customers c ON c.id=p.customer_id", null).use { c ->
             while (c.moveToNext()) entries += CashflowEntry(c.text("id"), c.text("created_at"), "Payment in", "IN", maxOf(0, c.long("amount_cents") - c.long("charge_cents")), c.text("account_name"), c.text("party"), c.text("id"), "${c.text("method")} · fee ${money(c.long("charge_cents"))}" + c.text("note").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+        }
+        db.rawQuery("SELECT id, created_at, direction, amount_cents, charge_cents, account_name, note FROM other_payments", null).use { c ->
+            while (c.moveToNext()) {
+                val dir = c.text("direction")
+                val isIn = dir.equals("IN", true)
+                entries += CashflowEntry(c.text("id"), c.text("created_at"), if (isIn) "Money in" else "Money out", if (isIn) "IN" else "OUT", if (isIn) c.long("amount_cents") - c.long("charge_cents") else c.long("amount_cents") + c.long("charge_cents"), c.text("account_name"), "Outside", c.text("id"), "${if (isIn) "In" else "Out"} ${money(c.long("amount_cents"))} · fee ${money(c.long("charge_cents"))}" + c.text("note").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+            }
         }
         db.rawQuery("SELECT p.id, p.created_at, p.amount_cents, p.account_name, p.note, p.method, p.charge_cents, s.name AS party FROM supplier_payments p LEFT JOIN suppliers s ON s.id=p.supplier_id", null).use { c ->
             while (c.moveToNext()) entries += CashflowEntry(c.text("id"), c.text("created_at"), "Payment out", "OUT", c.long("amount_cents") + c.long("charge_cents"), c.text("account_name"), c.text("party"), c.text("id"), "${c.text("method")} · fee ${money(c.long("charge_cents"))}" + c.text("note").takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
@@ -2350,10 +2410,11 @@ class LocalStore @Inject constructor(
                     + (SELECT COUNT(*) FROM payments WHERE account_id = ?)
                     + (SELECT COUNT(*) FROM purchases WHERE account_id = ?)
                     + (SELECT COUNT(*) FROM expenses WHERE account_id = ?)
+                    + (SELECT COUNT(*) FROM other_payments WHERE account_id = ?)
                     + (SELECT COUNT(*) FROM supplier_payments WHERE account_id = ?)
                     + (SELECT COUNT(*) FROM courier_payouts WHERE account_id = ?)
                     + (SELECT COUNT(*) FROM transfers WHERE from_account_id = ? OR to_account_id = ?)""",
-            Array(8) { id.toString() },
+            Array(9) { id.toString() },
         ).use { cursor -> cursor.moveToFirst(); cursor.getInt(0) }
         if (used > 0) {
             throw StoreException("This account is used by $used records, so it cannot be deleted.")
@@ -2583,7 +2644,7 @@ class LocalStore @Inject constructor(
     private val ALL_TABLES = listOf(
         "settings", "products", "product_variants", "customers", "suppliers", "sales", "sale_items", "payments",
         "stock_movements", "purchases", "purchase_items", "supplier_payments", "expenses",
-        "courier_payouts", "accounts", "channels", "transfers", "expense_categories",
+        "courier_payouts", "accounts", "channels", "transfers", "expense_categories", "other_payments",
     )
 
     private val BACKUP_TABLES = listOf(
@@ -2678,6 +2739,11 @@ class LocalStore @Inject constructor(
             ),
         ),
         BackupTable("delivery_methods", listOf("id", "name", "position"), setOf("id", "position")),
+        BackupTable(
+            "other_payments",
+            listOf("id", "created_at", "direction", "amount_cents", "charge_cents", "account_id", "account_name", "channel_id", "channel_name", "note"),
+            setOf("amount_cents", "charge_cents", "account_id", "channel_id"),
+        ),
     )
 
     /* --------------------------------------------------------------- mapping */

@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,15 +24,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -49,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.gammaerp.android.ui.components.hapticTap
 import com.gammaerp.android.ui.components.rowPressScale
 import com.gammaerp.android.ui.auth.ShopSetupWizard
 import com.gammaerp.android.ui.auth.SplashScreen
@@ -68,12 +73,12 @@ import com.gammaerp.android.ui.courier.CourierScreen
 import com.gammaerp.android.ui.dashboard.DashboardScreen
 import com.gammaerp.android.ui.cashflow.CashflowScreen
 import com.gammaerp.android.ui.expenses.ExpensesScreen
+import com.gammaerp.android.ui.otherpayments.OtherPaymentsScreen
 import com.gammaerp.android.ui.navigation.Routes
 import com.gammaerp.android.ui.navigation.TopDestination
 import com.gammaerp.android.ui.navigation.isTopDestinationSelected
 import com.gammaerp.android.ui.parties.CustomerDetailScreen
 import com.gammaerp.android.ui.activity.ActivityScreen
-import com.gammaerp.android.ui.dayclose.DayCloseScreen
 import com.gammaerp.android.ui.search.SearchScreen
 import com.gammaerp.android.ui.parties.PartiesScreen
 import com.gammaerp.android.ui.profile.ProfileScreen
@@ -102,12 +107,26 @@ fun AppRoot(state: AppUiState, viewModel: AppViewModel) {
 @Composable
 private fun SignedInApp(state: AppUiState, viewModel: AppViewModel) {
     val nav = rememberNavController()
+    val context = LocalContext.current
+    // Coming back to the app quietly catches up with the other phone.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.maybeAutoSync() }
     val chrome = AppChrome(
         userName = state.ownerName,
         shopName = state.shopName,
         themeMode = state.themeMode,
         colorPalette = state.colorPalette,
         vibrationEnabled = state.vibrationEnabled,
+        syncJoined = state.syncJoined,
+        syncPending = state.syncPending,
+        syncBusy = state.syncBusy,
+        syncMessage = state.syncMessage,
+        dataRevision = state.dataRevision,
+        onSyncNow = viewModel::syncNow,
+        onClearSyncMessage = viewModel::clearSyncMessage,
+        onOpenSync = {
+            hapticTap(context, state.vibrationEnabled)
+            nav.navigate(Routes.SYNC)
+        },
         onThemeMode = viewModel::setThemeMode,
         onColorPalette = viewModel::setColorPalette,
         onVibrationEnabled = viewModel::setVibrationEnabled,
@@ -160,14 +179,13 @@ private data class ExtraDestination(
 )
 
 private val extraDestinations = listOf(
-    ExtraDestination(Routes.parties(), "Customers & suppliers", "Manage customers and suppliers", Icons.Filled.People),
     ExtraDestination(Routes.purchases(), "Purchases", "Stock and suppliers", Icons.Filled.LocalShipping),
     ExtraDestination(Routes.expenses(), "Expenses", "Rent, transport, packaging", Icons.Filled.ReceiptLong),
-    ExtraDestination(Routes.TRANSFERS, "Transfers", "Move money between accounts", Icons.Filled.AccountBalanceWallet),
     ExtraDestination(Routes.COURIER, "Courier payouts", "Settle cash with couriers", Icons.Filled.LocalShipping),
-    ExtraDestination(Routes.DAY_CLOSE, "Day close", "Reconcile cash and courier COD", Icons.Filled.EventNote),
+    ExtraDestination(Routes.TRANSFERS, "Transfers", "Move money between accounts", Icons.Filled.AccountBalanceWallet),
+    ExtraDestination(Routes.parties(), "Customers & suppliers", "Manage customers and suppliers", Icons.Filled.People),
+    ExtraDestination(Routes.OTHER_PAYMENTS, "Other payments", "Money in/out outside customers", Icons.Filled.ReceiptLong),
     ExtraDestination(Routes.SETTINGS, "Settings", "Shop, wallets, delivery methods", Icons.Filled.Settings),
-    ExtraDestination(Routes.BACKUP, "Import & export", "Backups and spreadsheets", Icons.Filled.FileDownload),
     ExtraDestination(Routes.ACTIVITY, "Activity log", "What changed, and when", Icons.Filled.History),
 )
 
@@ -265,6 +283,8 @@ private fun AppRail(nav: NavHostController) {
     val entry by nav.currentBackStackEntryAsState()
     val route = entry?.destination?.route.orEmpty()
     NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        // Twelve destinations cannot fit a landscape phone, so the rail scrolls.
+        Column(Modifier.verticalScroll(rememberScrollState())) {
         TopDestination.entries.forEach { destination ->
             NavigationRailItem(
                 selected = isTopDestinationSelected(route, destination),
@@ -295,6 +315,7 @@ private fun AppRail(nav: NavHostController) {
                 alwaysShowLabel = true,
             )
         }
+        }
     }
 }
 
@@ -304,14 +325,48 @@ private fun NavHostController.selectTab(route: String) {
     }
 }
 
+/**
+ * A horizontal flick moves to the next or previous bottom-bar tab, so the bar
+ * no longer needs a tap for every jump. Only the four top-level tabs respond:
+ * a form or a detail screen keeps its own gestures.
+ */
+private fun Modifier.swipeTabs(tabIndex: Int, onSwipe: (Int) -> Unit): Modifier {
+    if (tabIndex < 0) return this
+    return this.pointerInput(tabIndex) {
+        val threshold = 64.dp.toPx()
+        var total = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { total = 0f },
+            onDragCancel = { total = 0f },
+            onDragEnd = {
+                val distance = total
+                total = 0f
+                when {
+                    distance <= -threshold -> onSwipe(1)
+                    distance >= threshold -> onSwipe(-1)
+                }
+            },
+        ) { _, dragAmount -> total += dragAmount }
+    }
+}
+
 @Composable
 private fun AppNavHost(nav: NavHostController, modifier: Modifier = Modifier) {
     val open: (String) -> Unit = { route -> nav.navigate(route) }
+    val entry by nav.currentBackStackEntryAsState()
+    val currentRoute = entry?.destination?.route.orEmpty()
+    val tabIndex = TopDestination.entries.indexOfFirst { isTopDestinationSelected(currentRoute, it) }
+    val onSwipe: (Int) -> Unit = { step ->
+        val next = tabIndex + step
+        if (next in TopDestination.entries.indices) {
+            nav.selectTab(TopDestination.entries[next].route)
+        }
+    }
 
     NavHost(
         navController = nav,
         startDestination = Routes.DASHBOARD,
-        modifier = modifier,
+        modifier = modifier.swipeTabs(tabIndex, onSwipe),
         enterTransition = {
             slideInHorizontally(animationSpec = tween(260), initialOffsetX = { it / 14 }) + fadeIn(tween(220))
         },
@@ -421,6 +476,10 @@ private fun AppNavHost(nav: NavHostController, modifier: Modifier = Modifier) {
             TransfersScreen(onBack = { nav.popBackStack() })
         }
 
+        composable(Routes.OTHER_PAYMENTS) {
+            OtherPaymentsScreen(onBack = { nav.popBackStack() })
+        }
+
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { nav.popBackStack() },
@@ -439,10 +498,6 @@ private fun AppNavHost(nav: NavHostController, modifier: Modifier = Modifier) {
 
         composable(Routes.SEARCH) {
             SearchScreen(onBack = { nav.popBackStack() })
-        }
-
-        composable(Routes.DAY_CLOSE) {
-            DayCloseScreen(onBack = { nav.popBackStack() })
         }
 
         composable(Routes.PROFILE) {

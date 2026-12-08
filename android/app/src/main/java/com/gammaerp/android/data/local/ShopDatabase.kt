@@ -35,6 +35,7 @@ class ShopDatabase @Inject constructor(
         STATEMENTS.forEach(db::execSQL)
         db.execSQL(ACTIVITY_LOG)
         db.execSQL(DAY_CLOSES)
+        db.execSQL(OTHER_PAYMENTS_TABLE)
         createSyncObjects(db)
     }
 
@@ -105,6 +106,10 @@ class ShopDatabase @Inject constructor(
                 columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
             }
         }
+        if (oldVersion < 11) {
+            db.execSQL(OTHER_PAYMENTS_TABLE)
+            createSyncObjects(db)
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -114,7 +119,7 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 10
+        const val VERSION = 11
 
         /**
          * Everything the two phones share. Each entry is a table and the column
@@ -142,6 +147,7 @@ class ShopDatabase @Inject constructor(
             "delivery_methods" to "id",
             "expense_categories" to "id",
             "day_closes" to "id",
+            "other_payments" to "id",
         )
 
         /**
@@ -265,6 +271,20 @@ class ShopDatabase @Inject constructor(
         )
 
         /** One saved cash count per day, used by the day close screen. */
+        private const val OTHER_PAYMENTS_TABLE =
+            """CREATE TABLE IF NOT EXISTS other_payments (
+                 id TEXT PRIMARY KEY,
+                 created_at TEXT NOT NULL,
+                 direction TEXT NOT NULL DEFAULT 'IN',
+                 amount_cents INTEGER NOT NULL,
+                 charge_cents INTEGER NOT NULL DEFAULT 0,
+                 account_id INTEGER,
+                 account_name TEXT NOT NULL DEFAULT '',
+                 channel_id INTEGER,
+                 channel_name TEXT NOT NULL DEFAULT '',
+                 note TEXT NOT NULL DEFAULT ''
+               )"""
+
         private const val DAY_CLOSES =
             """CREATE TABLE IF NOT EXISTS day_closes (
                  id TEXT PRIMARY KEY,

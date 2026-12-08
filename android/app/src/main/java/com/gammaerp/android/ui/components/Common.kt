@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,18 +72,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.remember
@@ -176,6 +172,7 @@ fun ScreenScaffold(
                     }
                 },
                 actions = {
+                    SyncTopButton()
                     BalanceTopButton()
                     actions()
                     com.gammaerp.android.ui.search.SearchActionButton()
@@ -341,23 +338,21 @@ private fun ThemeMenuItem(
  */
 @Composable
 fun ReloadOnResume(load: () -> Unit) {
-    val owner = LocalLifecycleOwner.current
-    val latest by rememberUpdatedState(load)
-    DisposableEffect(owner) {
-        // Opening and closing a sheet can bounce the host through ON_RESUME;
-        // reload at most twice a second so lists do not thrash while you work.
-        var lastRun = 0L
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                val now = System.currentTimeMillis()
-                if (now - lastRun > 600) {
-                    lastRun = now
-                    latest()
-                }
-            }
+    // A sync, or a record saved on another screen, bumps the revision: reload
+    // in place instead of waiting for the next resume.
+    val revision = LocalAppChrome.current.dataRevision
+    LaunchedEffect(revision) {
+        if (revision > 0) load()
+    }
+    // Opening and closing a sheet bounces the host through ON_RESUME; reload at
+    // most twice a second so lists do not thrash while you work.
+    var lastRunAt by remember { mutableStateOf(0L) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val now = System.currentTimeMillis()
+        if (now - lastRunAt > 600) {
+            lastRunAt = now
+            load()
         }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
     }
 }
 
