@@ -121,6 +121,9 @@ private fun SignedInApp(state: AppUiState, viewModel: AppViewModel) {
         syncBusy = state.syncBusy,
         syncMessage = state.syncMessage,
         dataRevision = state.dataRevision,
+        lastBackupAt = state.lastBackupAt,
+        hintSeen = state.hintSeen,
+        onDismissHint = viewModel::dismissNavigationHint,
         onSyncNow = viewModel::syncNow,
         onClearSyncMessage = viewModel::clearSyncMessage,
         onOpenSync = {
@@ -171,14 +174,14 @@ private fun SignedInApp(state: AppUiState, viewModel: AppViewModel) {
     }
 }
 
-private data class ExtraDestination(
+internal data class ExtraDestination(
     val route: String,
     val label: String,
     val detail: String,
     val icon: ImageVector,
 )
 
-private val extraDestinations = listOf(
+internal val extraDestinations = listOf(
     ExtraDestination(Routes.purchases(), "Purchases", "Stock and suppliers", Icons.Filled.LocalShipping),
     ExtraDestination(Routes.expenses(), "Expenses", "Rent, transport, packaging", Icons.Filled.ReceiptLong),
     ExtraDestination(Routes.COURIER, "Courier payouts", "Settle cash with couriers", Icons.Filled.LocalShipping),

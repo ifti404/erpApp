@@ -2,6 +2,7 @@ package com.gammaerp.android.ui.sync
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.gammaerp.android.data.ActivityEntry
 import com.gammaerp.android.data.Prefs
 import com.gammaerp.android.data.SyncSettings
 import com.gammaerp.android.data.sync.SyncEngine
@@ -19,6 +20,8 @@ data class SyncUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
+    /** Rows a sync kept here because this phone's edit was the newer one. */
+    val conflicts: List<ActivityEntry> = emptyList(),
 )
 
 @HiltViewModel
@@ -40,6 +43,14 @@ class SyncViewModel @Inject constructor(
                     .onSuccess { count -> _state.update { it.copy(pending = count) } }
                 kotlinx.coroutines.delay(4_000)
             }
+        }
+        refreshConflicts()
+    }
+
+    private fun refreshConflicts() {
+        viewModelScope.launch {
+            val rows = runCatching { engine.recentConflicts(20) }.getOrDefault(emptyList())
+            _state.update { it.copy(conflicts = rows) }
         }
     }
 
@@ -66,7 +77,9 @@ class SyncViewModel @Inject constructor(
             val outcome = engine.syncNow()
             val sent = if (outcome.pushed == 1) "1 change sent" else "${outcome.pushed} changes sent"
             val got = if (outcome.pulled == 0) "nothing new" else "${outcome.pulled} rows received"
-            _state.update { it.copy(notice = "$sent, $got") }
+            val kept = if (outcome.skipped == 0) "" else ", ${outcome.skipped} kept on this phone"
+            _state.update { it.copy(notice = "$sent, $got$kept") }
+            refreshConflicts()
         }
     }
 

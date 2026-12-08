@@ -21,6 +21,10 @@ import javax.inject.Singleton
  *
  * Version 10 adds the courier tracking number on an order and the payment proof
  * file names on purchases and expenses.
+ *
+ * Version 11 adds outside payments. Version 12 retires day closes from sync:
+ * the screen is gone, so its triggers and queued rows are removed while the
+ * table itself stays readable and backed up.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -110,6 +114,14 @@ class ShopDatabase @Inject constructor(
             db.execSQL(OTHER_PAYMENTS_TABLE)
             createSyncObjects(db)
         }
+        if (oldVersion < 12) {
+            // Day close no longer exists as a screen: stop queueing a table that
+            // nothing writes, and drop the triggers that would still do it.
+            listOf("ai", "au", "ad").forEach { kind ->
+                db.execSQL("DROP TRIGGER IF EXISTS sync_${kind}_day_closes")
+            }
+            runCatching { db.execSQL("DELETE FROM sync_outbox WHERE table_name = 'day_closes'") }
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -119,7 +131,7 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 11
+        const val VERSION = 12
 
         /**
          * Everything the two phones share. Each entry is a table and the column
@@ -146,7 +158,6 @@ class ShopDatabase @Inject constructor(
             "transfers" to "id",
             "delivery_methods" to "id",
             "expense_categories" to "id",
-            "day_closes" to "id",
             "other_payments" to "id",
         )
 

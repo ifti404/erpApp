@@ -23,6 +23,11 @@ data class AppChrome(
     val syncMessage: String? = null,
     /** Bumped after any local write or sync, so open screens reload themselves. */
     val dataRevision: Int = 0,
+    /** When the last automatic backup was written, 0 if never. */
+    val lastBackupAt: Long = 0L,
+    /** False until the one-time navigation hint is dismissed. */
+    val hintSeen: Boolean = true,
+    val onDismissHint: () -> Unit = {},
     val onThemeMode: (ThemeMode) -> Unit = {},
     val onColorPalette: (ColorPalette) -> Unit = {},
     val onVibrationEnabled: (Boolean) -> Unit = {},

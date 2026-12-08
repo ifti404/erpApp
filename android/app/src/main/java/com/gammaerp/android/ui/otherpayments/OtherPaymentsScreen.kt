@@ -1,6 +1,7 @@
 package com.gammaerp.android.ui.otherpayments
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,10 +38,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gammaerp.android.data.OtherPayment
 import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.parseAmount
+import com.gammaerp.android.domain.plainAmount
 import com.gammaerp.android.ui.components.AccountChannelFields
 import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.DropdownField
@@ -50,11 +52,13 @@ import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.FlowPills
 import com.gammaerp.android.ui.components.FormSheet
 import com.gammaerp.android.ui.components.LoadingState
+import com.gammaerp.android.ui.components.ConfirmDialog
 import com.gammaerp.android.ui.components.PrimaryFab
 import com.gammaerp.android.ui.components.ScreenScaffold
 import com.gammaerp.android.ui.components.StatGrid
 import com.gammaerp.android.ui.components.StatItem
 import com.gammaerp.android.ui.components.TransactionDateTimeField
+import com.gammaerp.android.ui.components.rowPressScale
 
 @Composable
 fun OtherPaymentsScreen(
@@ -121,7 +125,7 @@ fun OtherPaymentsScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clickable { viewModel.openEdit(payment) }.rowPressScale(),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(14.dp),
@@ -152,41 +156,75 @@ fun OtherPaymentsScreen(
         }
     }
 
-    if (state.createOpen) {
+    if (state.sheetOpen) {
+        val editing = state.editing
         OtherPaymentSheet(
+            initial = editing,
             direction = state.direction,
             wallets = state.wallets,
             busy = state.busy,
             formError = state.formError,
-            onDismiss = viewModel::closeCreate,
-            onSave = { dir, amount, charge, accountId, channelId, note, createdAt ->
-                viewModel.create(dir, amount, charge, accountId, channelId, note, createdAt)
-            },
+            onDismiss = viewModel::closeSheet,
+            onSave = viewModel::save,
+            onDelete = editing?.let { payment -> { viewModel.delete(payment) } },
         )
     }
 }
 
 @Composable
 private fun OtherPaymentSheet(
+    initial: OtherPayment?,
     direction: String,
     wallets: WalletData,
     busy: Boolean,
     formError: String?,
     onDismiss: () -> Unit,
     onSave: (String, Long, Long, Int?, Int?, String, String) -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
-    var dir by remember { mutableStateOf(direction) }
-    var amount by remember { mutableStateOf("") }
-    var charge by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
-    var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
-    var channelId by remember { mutableStateOf<Int?>(null) }
+    var dir by remember(initial) { mutableStateOf(initial?.direction ?: direction) }
+    var amount by remember(initial) {
+        mutableStateOf(initial?.let { plainAmount(it.amountCents) } ?: "")
+    }
+    var charge by remember(initial) {
+        mutableStateOf(initial?.let { if (it.chargeCents > 0) plainAmount(it.chargeCents) else "" } ?: "")
+    }
+    var note by remember(initial) { mutableStateOf(initial?.note.orEmpty()) }
+    var createdAt by remember(initial) { mutableStateOf(initial?.createdAt ?: java.time.Instant.now().toString()) }
+    var accountId by remember(initial, wallets) {
+        mutableStateOf(
+            initial?.let { payment -> wallets.accounts.firstOrNull { it.name == payment.accountName }?.id }
+                ?: wallets.accounts.firstOrNull()?.id,
+        )
+    }
+    var channelId by remember(initial, wallets) {
+        mutableStateOf(
+            initial?.let { payment ->
+                val account = wallets.accounts.firstOrNull { it.name == payment.accountName }
+                wallets.channelsFor(account?.id).firstOrNull { it.name == payment.channelName }?.id
+            },
+        )
+    }
+    var confirmDelete by remember { mutableStateOf(false) }
     val amountCents = parseAmount(amount) ?: 0L
     val chargeCents = parseAmount(charge) ?: 0L
 
+    if (confirmDelete && onDelete != null) {
+        ConfirmDialog(
+            title = "Delete this payment?",
+            message = "The wallet balance and the cashflow total change back as if it was never recorded.",
+            confirmLabel = "Delete",
+            destructive = true,
+            onConfirm = {
+                confirmDelete = false
+                onDelete()
+            },
+            onDismiss = { confirmDelete = false },
+        )
+    }
+
     FormSheet(
-        title = "New payment",
+        title = if (initial == null) "New payment" else "Edit ${initial.id}",
         onDismiss = onDismiss,
         primaryLabel = "Save payment",
         onPrimary = { onSave(dir, amountCents, chargeCents, accountId, channelId, note.trim(), createdAt) },
@@ -229,6 +267,12 @@ private fun OtherPaymentSheet(
         if (formError != null) {
             Spacer(Modifier.height(8.dp))
             Text(formError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (onDelete != null) {
+            Spacer(Modifier.height(10.dp))
+            TextButton(onClick = { confirmDelete = true }, enabled = !busy) {
+                Text("Delete this payment", color = MaterialTheme.colorScheme.error)
+            }
         }
     }
 }

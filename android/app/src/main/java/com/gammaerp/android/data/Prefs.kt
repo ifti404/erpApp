@@ -27,6 +27,7 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
         val PALETTE = stringPreferencesKey("color_palette")
         val KPI = stringPreferencesKey("kpi_mode")
         val VIBRATION = booleanPreferencesKey("vibration_enabled")
+        val NAV_HINT = booleanPreferencesKey("nav_hint_seen")
 
         val SYNC_URL = stringPreferencesKey("sync_url")
         val SYNC_ANON_KEY = stringPreferencesKey("sync_anon_key")
@@ -50,6 +51,13 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
     }
 
     val vibrationEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.VIBRATION] ?: true }
+
+    /** The one-time "swipe between tabs" line on the dashboard. */
+    val navHintSeen: Flow<Boolean> = context.dataStore.data.map { it[Keys.NAV_HINT] ?: false }
+
+    suspend fun setNavHintSeen(seen: Boolean) {
+        context.dataStore.edit { it[Keys.NAV_HINT] = seen }
+    }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME] = mode.name }

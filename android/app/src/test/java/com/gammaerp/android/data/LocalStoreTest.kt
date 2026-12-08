@@ -258,14 +258,6 @@ class LocalStoreTest {
     }
 
     @Test
-    fun dayCloseSavesCountedCashDifference() = runBlocking {
-        val account = store.createAccount("Cash", 0)
-        val close = store.saveDayClose("2026-11-29", account.name, 2_000, 1_800, "short by 200")
-        assertEquals(-200L, close.differenceCents)
-        assertEquals(1, store.dayCloses().size)
-    }
-
-    @Test
     fun saleComputesTotalsStockAndOrderNumber() = runBlocking {
         val rice = product(price = 5_000, cost = 3_000, stock = 10)
         val sale = store.createSale(

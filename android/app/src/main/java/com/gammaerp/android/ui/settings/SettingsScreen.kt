@@ -52,6 +52,7 @@ import com.gammaerp.android.ui.LocalAppChrome
 import androidx.compose.foundation.clickable
 import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.ConfirmDialog
+import com.gammaerp.android.ui.components.daysAgoLabel
 import com.gammaerp.android.ui.components.FieldLabel
 import com.gammaerp.android.ui.components.FormSheet
 import com.gammaerp.android.ui.components.InlineWarning
@@ -348,6 +349,11 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
+                Text(
+                    "Last automatic backup: ${daysAgoLabel(chrome.lastBackupAt)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onOpenBackup, modifier = Modifier.fillMaxWidth()) {
                     Text("Import & export")
                 }
@@ -392,7 +398,7 @@ fun SettingsScreen(
             }
 
             SectionCard(title = "About") {
-                Text("GammaERP 1.8.2", style = MaterialTheme.typography.bodyMedium)
+                Text("GammaERP 1.8.3", style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "Works completely offline. No account, no server, and no data leaves this phone unless you export it.",

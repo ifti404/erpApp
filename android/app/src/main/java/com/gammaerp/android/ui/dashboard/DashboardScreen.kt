@@ -57,7 +57,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.DashboardData
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.domain.quantityLabel
+import com.gammaerp.android.ui.LocalAppChrome
 import com.gammaerp.android.ui.components.EmptyState
+import com.gammaerp.android.ui.components.daysAgoLabel
 import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.LoadingState
 import com.gammaerp.android.ui.components.ReloadOnResume
@@ -80,10 +82,14 @@ fun DashboardScreen(
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val chrome = LocalAppChrome.current
     ReloadOnResume(viewModel::load)
     var showCreate by rememberSaveable { mutableStateOf(false) }
     var showRangePicker by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    // A week without a copy is long enough to mention; a fresh install says nothing.
+    val backupOverdue = chrome.lastBackupAt > 0 &&
+        System.currentTimeMillis() - chrome.lastBackupAt > 7L * 24 * 60 * 60 * 1000
 
     ScreenScaffold(
         title = "Dashboard",
@@ -116,6 +122,36 @@ fun DashboardScreen(
                             )
                         },
                     )
+                }
+            }
+
+            if (!chrome.hintSeen) {
+                item(key = "nav-hint") {
+                    SectionCard(title = "New: swipe between sections") {
+                        Text(
+                            "Flick left or right on the dashboard, sales, products or cashflow. " +
+                                "Purchases, expenses, courier payouts and transfers are under More (⋮).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(onClick = chrome.onDismissHint) { Text("Got it") }
+                    }
+                }
+            }
+
+            if (backupOverdue) {
+                item(key = "backup-nudge") {
+                    SectionCard(title = "Backup is due") {
+                        Text(
+                            "The last automatic copy was ${daysAgoLabel(chrome.lastBackupAt)}. " +
+                                "A copy on this phone is the only thing between a lost phone and a lost shop.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(onClick = chrome.onOpenBackup) { Text("Open import & export") }
+                    }
                 }
             }
 

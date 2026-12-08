@@ -53,19 +53,19 @@ fun SyncTopButton() {
         label = "sync-angle",
     )
 
-    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
         IconButton(
             onClick = {
                 hapticTap(context, chrome.vibrationEnabled)
                 if (chrome.syncJoined) chrome.onSyncNow() else chrome.onOpenSync()
             },
-            modifier = Modifier.size(40.dp),
+            modifier = Modifier.size(36.dp),
         ) {
             Icon(
                 Icons.Filled.Sync,
                 contentDescription = if (chrome.syncJoined) "Sync now" else "Set up sync",
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(19.dp)
                     .rotate(if (chrome.syncBusy) angle else 0f),
                 tint = if (chrome.syncJoined) {
                     MaterialTheme.colorScheme.onSurfaceVariant

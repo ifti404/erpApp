@@ -20,11 +20,15 @@ data class OtherPaymentsUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val createOpen: Boolean = false,
+    /** Set when an existing payment is being corrected. */
+    val editing: OtherPayment? = null,
     val direction: String = "IN",
     val busy: Boolean = false,
     val formError: String? = null,
     val notice: String? = null,
-)
+) {
+    val sheetOpen: Boolean get() = createOpen || editing != null
+}
 
 @HiltViewModel
 class OtherPaymentsViewModel @Inject constructor(
@@ -50,11 +54,14 @@ class OtherPaymentsViewModel @Inject constructor(
     }
 
     fun openCreate(direction: String = "IN") =
-        _state.update { it.copy(createOpen = true, direction = direction, formError = null) }
+        _state.update { it.copy(createOpen = true, editing = null, direction = direction, formError = null) }
 
-    fun closeCreate() = _state.update { it.copy(createOpen = false, formError = null) }
+    fun openEdit(payment: OtherPayment) =
+        _state.update { it.copy(createOpen = false, editing = payment, formError = null) }
 
-    fun create(
+    fun closeSheet() = _state.update { it.copy(createOpen = false, editing = null, formError = null) }
+
+    fun save(
         direction: String,
         amountCents: Long,
         chargeCents: Long,
@@ -73,23 +80,59 @@ class OtherPaymentsViewModel @Inject constructor(
                 val wallets = _state.value.wallets
                 val account = wallets.account(accountId)
                 val channel = wallets.channelsFor(accountId).firstOrNull { it.id == channelId }
-                api.addOtherPayment(
-                    direction = direction,
-                    amountCents = amountCents,
-                    chargeCents = chargeCents,
-                    flow = MoneyFlow(
-                        accountId = account?.id,
-                        accountName = account?.name.orEmpty(),
-                        channelId = channel?.id,
-                        channelName = channel?.name.orEmpty(),
-                    ),
-                    note = note,
-                    createdAt = createdAt,
+                val flow = MoneyFlow(
+                    accountId = account?.id,
+                    accountName = account?.name.orEmpty(),
+                    channelId = channel?.id,
+                    channelName = channel?.name.orEmpty(),
                 )
-                _state.update { it.copy(busy = false, createOpen = false, notice = "Payment recorded") }
+                val editing = _state.value.editing
+                if (editing == null) {
+                    api.addOtherPayment(
+                        direction = direction,
+                        amountCents = amountCents,
+                        chargeCents = chargeCents,
+                        flow = flow,
+                        note = note,
+                        createdAt = createdAt,
+                    )
+                } else {
+                    api.updateOtherPayment(
+                        id = editing.id,
+                        direction = direction,
+                        amountCents = amountCents,
+                        chargeCents = chargeCents,
+                        flow = flow,
+                        note = note,
+                        createdAt = createdAt,
+                    )
+                }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        createOpen = false,
+                        editing = null,
+                        notice = if (editing == null) "Payment recorded" else "Payment updated",
+                    )
+                }
                 load()
             } catch (caught: Exception) {
                 _state.update { it.copy(busy = false, formError = caught.message ?: "Could not save the payment.") }
+            }
+        }
+    }
+
+    fun delete(payment: OtherPayment) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, formError = null) }
+            try {
+                api.deleteOtherPayment(payment.id)
+                _state.update {
+                    it.copy(busy = false, editing = null, notice = "${payment.id} deleted")
+                }
+                load()
+            } catch (caught: Exception) {
+                _state.update { it.copy(busy = false, formError = caught.message ?: "Could not delete the payment.") }
             }
         }
     }

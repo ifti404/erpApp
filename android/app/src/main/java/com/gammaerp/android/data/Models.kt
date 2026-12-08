@@ -498,17 +498,6 @@ data class DaySummary(
     val courierPaidCents: Long get() = courier.sumOf { it.paidCents }
 }
 
-data class DayClose(
-    val id: String = "",
-    val closedOn: String = "",
-    val accountName: String = "",
-    val expectedCents: Long = 0,
-    val countedCents: Long = 0,
-    val differenceCents: Long = 0,
-    val note: String = "",
-    val createdAt: String = "",
-)
-
 data class CourierData(
     val awaiting: List<Sale> = emptyList(),
     val methods: List<CourierMethod> = emptyList(),

@@ -15,6 +15,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +36,10 @@ data class AppUiState(
     val lockEnabled: Boolean = false,
     val vibrationEnabled: Boolean = true,
     val dataWarning: String? = null,
+    /** When this phone last wrote a copy on its own; 0 when it never has. */
+    val lastBackupAt: Long = 0L,
+    /** False until the one-time navigation hint has been dismissed. */
+    val hintSeen: Boolean = true,
     /** Bumped after any local write or sync, so open screens reload themselves. */
     val dataRevision: Int = 0,
     /** What the top-bar sync button shows. */
@@ -64,12 +70,18 @@ class AppViewModel @Inject constructor(
     private val vibrationEnabled = MutableStateFlow(true)
     private val dataWarning = MutableStateFlow<String?>(null)
     private val setupNeeded = MutableStateFlow(false)
+    private val lastBackupAt = MutableStateFlow(0L)
     private val syncJoined = MutableStateFlow(false)
     private val syncPending = MutableStateFlow(0)
     private val syncBusy = MutableStateFlow(false)
     private val syncMessage = MutableStateFlow<String?>(null)
     /** Auto-sync runs at most every 90 s, so opening sheets does not hammer the server. */
     private var lastAutoSyncAt = 0L
+    /** The revision the last sync left behind; anything newer is a local edit. */
+    private var syncedRevision = 0L
+    /** True while a sync writes: its own rows must not queue another sync. */
+    private var suppressChangeSync = false
+    private var syncAfterWrite: Job? = null
 
     val state: StateFlow<AppUiState> = combine(
         profile,
@@ -88,6 +100,8 @@ class AppViewModel @Inject constructor(
         syncPending,
         syncBusy,
         syncMessage,
+        prefs.navHintSeen,
+        lastBackupAt,
     ) { values ->
         val shop = values[0] as ShopProfile?
         val theme = values[1] as ThemeMode
@@ -109,6 +123,8 @@ class AppViewModel @Inject constructor(
             syncPending = values[13] as Int,
             syncBusy = values[14] as Boolean,
             syncMessage = values[15] as String?,
+            hintSeen = values[16] as Boolean,
+            lastBackupAt = values[17] as Long,
             themeMode = theme,
             colorPalette = palette,
             busy = isBusy,
@@ -142,6 +158,16 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            lastBackupAt.value = runCatching { store.lastAutoBackupAt() }.getOrDefault(0L)
+        }
+        // A sale rung here should reach the other phone without anyone pressing
+        // a button. Debounced, and skipped while a sync is already running.
+        viewModelScope.launch {
+            store.dataChanges.collect { revision ->
+                if (!suppressChangeSync && revision != syncedRevision) scheduleSyncAfterWrite()
+            }
+        }
+        viewModelScope.launch {
             store.shopChanges.drop(1).collect {
                 profile.value = store.profile()
                 setupNeeded.value = runCatching { store.needsSetup() }.getOrDefault(false)
@@ -158,7 +184,10 @@ class AppViewModel @Inject constructor(
         if (!store.autoBackupDue()) return
         val document = store.backup()
         val written = withContext(Dispatchers.IO) { AutoBackup.write(context, document.raw) }
-        if (written != null) store.markAutoBackup()
+        if (written != null) {
+            store.markAutoBackup()
+            lastBackupAt.value = System.currentTimeMillis()
+        }
     }
 
     fun createShop(shopName: String, ownerName: String) {
@@ -245,6 +274,7 @@ class AppViewModel @Inject constructor(
                 return@launch
             }
             syncBusy.value = true
+            suppressChangeSync = true
             try {
                 val outcome = syncEngine.syncNow()
                 val sent = if (outcome.pushed == 1) "1 change sent" else "${outcome.pushed} changes sent"
@@ -254,6 +284,8 @@ class AppViewModel @Inject constructor(
             } catch (caught: Exception) {
                 syncMessage.value = caught.message ?: "Could not reach the server."
             } finally {
+                syncedRevision = store.dataChanges.value
+                suppressChangeSync = false
                 syncBusy.value = false
                 refreshPending()
             }
@@ -274,11 +306,14 @@ class AppViewModel @Inject constructor(
             if (now - lastAutoSyncAt < AUTO_SYNC_INTERVAL_MS) return@launch
             lastAutoSyncAt = now
             syncBusy.value = true
+            suppressChangeSync = true
             try {
                 syncEngine.syncNow()
             } catch (_: Exception) {
                 // Offline is the normal case; keep the numbers on the phone.
             } finally {
+                syncedRevision = store.dataChanges.value
+                suppressChangeSync = false
                 syncBusy.value = false
                 refreshPending()
             }
@@ -289,7 +324,43 @@ class AppViewModel @Inject constructor(
         syncMessage.value = null
     }
 
+    /** Two and a half seconds after the last change, when the shop is linked. */
+    private fun scheduleSyncAfterWrite() {
+        syncAfterWrite?.cancel()
+        syncAfterWrite = viewModelScope.launch {
+            delay(AUTO_SYNC_DEBOUNCE_MS)
+            if (!prefs.syncSnapshot().joined) return@launch
+            // A save made during a running sync still gets its own pass, but a
+            // stuck one must not hold this job forever.
+            var waited = 0
+            while (syncBusy.value && waited < AUTO_SYNC_MAX_WAIT_TICKS) {
+                delay(AUTO_SYNC_WAIT_TICK_MS)
+                waited++
+            }
+            if (syncBusy.value) return@launch
+            syncBusy.value = true
+            suppressChangeSync = true
+            try {
+                syncEngine.syncNow()
+            } catch (_: Exception) {
+                // Offline is normal; the change stays queued for the next try.
+            } finally {
+                syncedRevision = store.dataChanges.value
+                suppressChangeSync = false
+                syncBusy.value = false
+                refreshPending()
+            }
+        }
+    }
+
+    fun dismissNavigationHint() {
+        viewModelScope.launch { prefs.setNavHintSeen(true) }
+    }
+
     private companion object {
         const val AUTO_SYNC_INTERVAL_MS = 90_000L
+        const val AUTO_SYNC_DEBOUNCE_MS = 2_500L
+        const val AUTO_SYNC_WAIT_TICK_MS = 500L
+        const val AUTO_SYNC_MAX_WAIT_TICKS = 20
     }
 }

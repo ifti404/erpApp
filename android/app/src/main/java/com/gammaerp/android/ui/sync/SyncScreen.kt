@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gammaerp.android.domain.formatDateTime
 import com.gammaerp.android.domain.money
 import com.gammaerp.android.ui.components.InlineWarning
 import com.gammaerp.android.ui.components.ScreenScaffold
@@ -149,6 +150,26 @@ fun SyncScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+
+                // What did not come through, and why: the newest edit wins, and
+                // the loser is listed here instead of disappearing quietly.
+                if (state.conflicts.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    SectionCard(title = "Kept on this phone") {
+                        Text(
+                            "These edits were newer here, so the other phone's older change was not applied.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        state.conflicts.take(6).forEach { entry ->
+                            Text(
+                                "${entry.entity.replace('_', ' ')} · ${entry.entityId} · ${formatDateTime(entry.createdAt)}",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                 }
                 return@Column
             }

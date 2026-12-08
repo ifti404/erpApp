@@ -118,6 +118,17 @@ import android.widget.Toast
 
 enum class Tone { NEUTRAL, SUCCESS, WARNING, DANGER, INFO }
 
+/** "today", "yesterday", "3 days ago" — used by the backup line and its nudge. */
+fun daysAgoLabel(at: Long, now: Long = System.currentTimeMillis()): String {
+    if (at <= 0) return "never"
+    val days = ((now - at) / 86_400_000L).toInt()
+    return when {
+        days <= 0 -> "today"
+        days == 1 -> "yesterday"
+        else -> "$days days ago"
+    }
+}
+
 @Composable
 fun toneColors(tone: Tone): Pair<Color, Color> {
     val colors = MaterialTheme.colorScheme
@@ -154,9 +165,11 @@ fun ScreenScaffold(
                     titleContentColor = MaterialTheme.colorScheme.onBackground,
                 ),
                 title = {
+                    // Four actions sit beside the title now; titleMedium keeps it
+                    // readable on a 320 dp screen instead of ellipsizing it away.
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

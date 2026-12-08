@@ -29,7 +29,6 @@ import com.gammaerp.android.data.Purchase
 import com.gammaerp.android.data.PurchaseItem
 import com.gammaerp.android.data.ActivityEntry
 import com.gammaerp.android.data.CourierDayLine
-import com.gammaerp.android.data.DayClose
 import com.gammaerp.android.data.DaySummary
 import com.gammaerp.android.data.ProfileInfo
 import com.gammaerp.android.data.PurchaseLineInput
@@ -1762,10 +1761,17 @@ class LocalStore @Inject constructor(
         }
     }
 
-    suspend fun activity(limit: Int = 200): List<ActivityEntry> = read { db ->
+    /** Pass [action] to read one kind of entry, such as the sync's kept conflicts. */
+    suspend fun activity(limit: Int = 200, action: String? = null): List<ActivityEntry> = read { db ->
+        val where = if (action.isNullOrBlank()) "" else "WHERE action = ?"
+        val args = if (action.isNullOrBlank()) {
+            arrayOf(maxOf(1, limit).toString())
+        } else {
+            arrayOf(action, maxOf(1, limit).toString())
+        }
         db.rawQuery(
-            "SELECT * FROM activity_log ORDER BY id DESC LIMIT ?",
-            arrayOf(maxOf(1, limit).toString()),
+            "SELECT * FROM activity_log $where ORDER BY id DESC LIMIT ?",
+            args,
         ).rows { cursor ->
             ActivityEntry(
                 id = cursor.long("id"),
@@ -1794,6 +1800,11 @@ class LocalStore @Inject constructor(
 
     suspend fun markAutoBackup(at: Long = nowMs()) = write { db ->
         putSetting(db, "auto_backup_at", at.toString())
+    }
+
+    /** When this phone last wrote a copy on its own, so the app can say so. */
+    suspend fun lastAutoBackupAt(): Long = read { db ->
+        setting(db, "auto_backup_at")?.toLongOrNull() ?: 0L
     }
 
     /* ------------------------------------------------------------ day close */
@@ -1848,52 +1859,6 @@ class LocalStore @Inject constructor(
                 cashInCents = cashIn,
                 cashOutCents = cashOut,
                 courier = lines,
-            )
-        }
-    }
-
-    suspend fun saveDayClose(
-        dayKey: String,
-        accountName: String,
-        expectedCents: Long,
-        countedCents: Long,
-        note: String,
-    ): DayClose = write { db ->
-        val id = nextTransactionId(db, "DC", "day_closes")
-        val now = nowIso()
-        val difference = countedCents - expectedCents
-        db.insertOrThrow(
-            "day_closes",
-            null,
-            ContentValues().apply {
-                put("id", id)
-                put("closed_on", dayKey)
-                put("account_name", accountName.trim().take(80))
-                put("expected_cents", expectedCents)
-                put("counted_cents", countedCents)
-                put("difference_cents", difference)
-                put("note", note.trim().take(200))
-                put("created_at", now)
-            },
-        )
-        logActivity(db, "closed", "day", dayKey, "Difference ${money(difference)}")
-        DayClose(id, dayKey, accountName.trim().take(80), expectedCents, countedCents, difference, note.trim().take(200), now)
-    }
-
-    suspend fun dayCloses(limit: Int = 30): List<DayClose> = read { db ->
-        db.rawQuery(
-            "SELECT * FROM day_closes ORDER BY closed_on DESC, id DESC LIMIT ?",
-            arrayOf(maxOf(1, limit).toString()),
-        ).rows { cursor ->
-            DayClose(
-                id = cursor.text("id"),
-                closedOn = cursor.text("closed_on"),
-                accountName = cursor.text("account_name"),
-                expectedCents = cursor.long("expected_cents"),
-                countedCents = cursor.long("counted_cents"),
-                differenceCents = cursor.long("difference_cents"),
-                note = cursor.text("note"),
-                createdAt = cursor.text("created_at"),
             )
         }
     }
@@ -2340,6 +2305,44 @@ class LocalStore @Inject constructor(
         id
     }
 
+    /**
+     * Corrects a recorded outside payment in place. The row keeps its id, so a
+     * sync sends one edit instead of a delete plus a new record.
+     */
+    suspend fun updateOtherPayment(
+        id: String,
+        direction: String,
+        amountCents: Long,
+        chargeCents: Long,
+        flow: MoneyFlow = MoneyFlow(),
+        note: String = "",
+        createdAt: String? = null,
+    ): String = write { db ->
+        if (amountCents <= 0) throw StoreException("Enter an amount greater than zero.")
+        val existing = db.rawQuery("SELECT created_at FROM other_payments WHERE id = ?", arrayOf(id))
+            .use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            ?: throw StoreException("That payment is no longer on this phone.")
+        val dir = if (direction.equals("OUT", true)) "OUT" else "IN"
+        val values = ContentValues().apply {
+            put("id", id)
+            put("created_at", if (createdAt.isNullOrBlank()) existing else transactionTimestamp(createdAt))
+            put("direction", dir)
+            put("amount_cents", amountCents)
+            put("charge_cents", maxOf(0, chargeCents))
+            putFlow(flow)
+            put("note", note.trim().take(160))
+        }
+        db.insertWithOnConflict("other_payments", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        logActivity(db, "edited", "other payment", id, "${if (dir == "IN") "In" else "Out"} ${money(amountCents)}")
+        id
+    }
+
+    suspend fun deleteOtherPayment(id: String) = write { db ->
+        val removed = db.delete("other_payments", "id = ?", arrayOf(id))
+        if (removed == 0) throw StoreException("That payment is no longer on this phone.")
+        logActivity(db, "deleted", "other payment", id, "")
+    }
+
     suspend fun transfers(limit: Int = 100): List<Transfer> = read { db -> readTransfers(db, limit) }
 
     suspend fun cashflow(limit: Int = 10_000): List<CashflowEntry> = read { db ->
@@ -2743,6 +2746,13 @@ class LocalStore @Inject constructor(
             "other_payments",
             listOf("id", "created_at", "direction", "amount_cents", "charge_cents", "account_id", "account_name", "channel_id", "channel_name", "note"),
             setOf("amount_cents", "charge_cents", "account_id", "channel_id"),
+        ),
+        // Day close is gone from the app, but an older shop still holds these
+        // rows: a backup carries them so a restore never silently loses history.
+        BackupTable(
+            "day_closes",
+            listOf("id", "closed_on", "account_name", "expected_cents", "counted_cents", "difference_cents", "note", "created_at"),
+            setOf("expected_cents", "counted_cents", "difference_cents"),
         ),
     )
 

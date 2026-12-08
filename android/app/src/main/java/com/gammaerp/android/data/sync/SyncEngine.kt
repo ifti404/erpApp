@@ -115,11 +115,19 @@ class SyncEngine @Inject constructor(
 
     suspend fun pendingCount(): Int = store.query { db -> count(db, "sync_outbox") }
 
+    /** Rows a sync kept on this phone because this phone's edit was newer. */
+    suspend fun recentConflicts(limit: Int = 20) = store.activity(limit = limit, action = "sync.skipped")
+
     suspend fun syncNow(): SyncOutcome = withContext(Dispatchers.IO) {
         val settings = prefs.syncSnapshot()
         if (!settings.joined) throw SyncException("Sign in and link this phone to a shop first.")
         val session = validSession(settings)
         val client = SupabaseClient(settings.url, settings.anonKey)
+
+        // Re-assert this phone's id block on every sync: a prefix added after the
+        // phone was linked (outside payments, for one) must never stay shared with
+        // the other phone, or both would mint the same OIN-01 and overwrite it.
+        if (settings.deviceIndex > 0) store.transaction { db -> raiseIdFloor(db, settings.deviceIndex) }
 
         // The phone that made the shop uploads everything it already had, once.
         if (settings.isOwner && settings.cursor.isBlank()) seedOutbox()
@@ -457,6 +465,11 @@ class SyncEngine @Inject constructor(
             "expense_categories", "activity_log",
         )
 
-        private val TEXT_ID_PREFIXES = listOf("ORD", "PUR", "EXP", "PIN", "POU", "TRN", "PAY")
+        /**
+         * Every prefix that mints a text id. A prefix missing here is shared by
+         * both phones, and the second phone's row silently replaces the first's.
+         * DC is kept for older shops that still hold day-close rows.
+         */
+        private val TEXT_ID_PREFIXES = listOf("ORD", "PUR", "EXP", "PIN", "POU", "TRN", "PAY", "OIN", "OOU", "DC")
     }
 }
