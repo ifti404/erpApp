@@ -81,6 +81,13 @@ interface CourierPayoutRow {
   method: string;
   amount_cents: number;
   charge_cents: number;
+  discount_cents?: number | null;
+  delivery_charge_cents?: number | null;
+  service_fee_cents?: number | null;
+  service_fee_mode?: string | null;
+  service_fee_rate_bps?: number | null;
+  expected_cents?: number | null;
+  payout_ref?: string | null;
   note: string;
 }
 
@@ -187,7 +194,7 @@ const BACKUP_TABLES: { table: string; columns: string[] }[] = [
     columns: ['id', 'purchase_id', 'product_id', 'name', 'qty', 'unit_cost_cents', 'line_total_cents'],
   },
   { table: 'expenses', columns: ['id', 'created_at', 'category', 'amount_cents', 'note', 'user_id'] },
-  { table: 'courier_payouts', columns: ['id', 'created_at', 'method', 'amount_cents', 'charge_cents', 'note', 'user_id'] },
+  { table: 'courier_payouts', columns: ['id', 'created_at', 'method', 'amount_cents', 'charge_cents', 'discount_cents', 'delivery_charge_cents', 'service_fee_cents', 'service_fee_mode', 'service_fee_rate_bps', 'expected_cents', 'payout_ref', 'note', 'user_id'] },
   {
     table: 'supplier_payments',
     columns: ['id', 'supplier_id', 'amount_cents', 'method', 'note', 'created_at', 'user_id'],
@@ -307,6 +314,13 @@ function mapCourierPayout(row: CourierPayoutRow) {
     method: row.method,
     amountCents: row.amount_cents,
     chargeCents: row.charge_cents,
+    discountCents: row.discount_cents ?? 0,
+    deliveryChargeCents: row.delivery_charge_cents ?? 0,
+    serviceFeeCents: row.service_fee_cents ?? 0,
+    serviceFeeMode: row.service_fee_mode ?? 'FIXED',
+    serviceFeeRateBps: row.service_fee_rate_bps ?? 0,
+    expectedCents: row.expected_cents ?? 0,
+    payoutRef: row.payout_ref ?? '',
     note: row.note,
   };
 }
@@ -1586,15 +1600,32 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
         )
         .all<CourierPayoutRow & { settled: number; order_count: number }>();
 
+      const returnChargesRow = await db
+        .prepare("SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses WHERE category = ?")
+        .bind('Courier return charge')
+        .first<{ total: number }>();
+      const returnChargesCents = returnChargesRow?.total ?? 0;
+
       return json({
         awaiting,
         methods: [...buckets.values()].sort((a, b) => b.codCents - a.codCents),
-        payouts: (payoutRows.results ?? []).map((row) => ({
-          ...mapCourierPayout(row),
-          expectedCents: row.settled,
-          orderCount: row.order_count,
-          varianceCents: row.amount_cents + row.charge_cents - row.settled,
-        })),
+        payouts: (payoutRows.results ?? []).map((row) => {
+          const settled = row.settled ?? 0;
+          const storedExpected = row.expected_cents ?? 0;
+          const serviceFee = row.service_fee_cents ?? 0;
+          const rateBps = row.service_fee_rate_bps ?? 0;
+          const base = Math.max(0, settled);
+          const derivedFee = serviceFee > 0 ? serviceFee : Math.floor(base * rateBps / 10000);
+          const expected = storedExpected > 0 ? storedExpected : Math.max(0, base - derivedFee);
+          return {
+            ...mapCourierPayout(row),
+            codCents: settled,
+            expectedCents: expected,
+            orderCount: row.order_count,
+            varianceCents: (row.amount_cents ?? 0) - expected,
+          };
+        }),
+        returnChargesCents,
       });
     }
 
@@ -1614,19 +1645,33 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
       const sales = rows.results ?? [];
       if (sales.length !== orderIds.length) return fail('One of the orders could not be found.');
 
-      let expected = 0;
+      if (method.toLowerCase() === 'self pickup') return fail('Self-pickup orders are collected by hand, not via courier payout.');
+      let codTotal = 0;
       for (const sale of sales) {
         if (sale.payout_id) return fail(`${orderLabel(sale.order_no)} was already settled.`);
         if (sale.delivery_method !== method) {
           return fail(`${orderLabel(sale.order_no)} is not a ${method} order.`);
         }
         if ((sale.cod_cents ?? 0) <= 0) return fail(`${orderLabel(sale.order_no)} has no COD to settle.`);
-        expected += sale.cod_cents;
+        codTotal += sale.cod_cents ?? 0;
       }
+      const deliveryTotal = 0;
 
       const amount = Math.max(0, integer(body.amountCents));
       const charge = Math.max(0, integer(body.chargeCents));
       if (amount <= 0) return fail('Enter the amount the courier sent you.');
+
+      const discountCents = Math.max(0, integer(body.discountCents));
+      const payoutRef = text(body.payoutRef ?? body.payout_ref, 60);
+      const feeModeRaw = String(body.serviceFeeMode ?? body.service_fee_mode ?? 'FIXED').toUpperCase();
+      const feeMode = feeModeRaw === 'PERCENT' ? 'PERCENT' : 'FIXED';
+      const feePercent = Number(body.serviceFeePercent ?? body.service_fee_percent ?? 0);
+      const rateBps = Math.round((Number.isFinite(feePercent) ? feePercent : 0) * 100);
+      const rate = Math.min(10000, Math.max(0, rateBps));
+      const fixedFee = Math.max(0, integer(body.serviceFeeCents ?? body.service_fee_cents));
+      const base = Math.max(0, codTotal - deliveryTotal);
+      const serviceFee = feeMode === 'PERCENT' ? Math.floor(base * rate / 10000) : fixedFee;
+      const expected = Math.max(0, base - serviceFee);
 
       const id = crypto.randomUUID();
       const now = new Date().toISOString();
@@ -1634,9 +1679,9 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
       await db.batch([
         db
           .prepare(
-            'INSERT INTO courier_payouts (id, created_at, method, amount_cents, charge_cents, note, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            'INSERT INTO courier_payouts (id, created_at, method, amount_cents, charge_cents, discount_cents, delivery_charge_cents, service_fee_cents, service_fee_mode, service_fee_rate_bps, expected_cents, payout_ref, note, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
           )
-          .bind(id, now, method, amount, charge, note, user.id),
+          .bind(id, now, method, amount, charge, discountCents, deliveryTotal, serviceFee, feeMode, rate, expected, payoutRef, note, user.id),
         ...sales.map((sale) => db.prepare('UPDATE sales SET payout_id = ? WHERE id = ?').bind(id, sale.id)),
       ]);
 
@@ -1648,10 +1693,16 @@ export async function handleApi(req: Request, env: Env, url: URL): Promise<Respo
             method,
             amountCents: amount,
             chargeCents: charge,
-            note,
+            discountCents,
+            deliveryChargeCents: deliveryTotal,
+            serviceFeeCents: serviceFee,
+            serviceFeeMode: feeMode,
+            serviceFeeRateBps: rate,
             expectedCents: expected,
+            payoutRef,
+            note,
             orderCount: sales.length,
-            varianceCents: amount + charge - expected,
+            varianceCents: amount - expected,
           },
         },
         201,

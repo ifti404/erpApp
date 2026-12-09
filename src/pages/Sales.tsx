@@ -417,6 +417,12 @@ function CourierView() {
           sub="expected back from couriers"
         />
         <Stat label="Payouts recorded" value={String(payouts.length)} sub="most recent first" />
+        <Stat
+          label="Return charges paid"
+          value={money(data?.returnChargesCents ?? 0)}
+          sub="also kept as an expense"
+          tone={(data?.returnChargesCents ?? 0) > 0 ? 'info' : undefined}
+        />
       </div>
 
       <section className="card">

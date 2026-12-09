@@ -142,6 +142,13 @@ const STATEMENTS = [
      method TEXT NOT NULL,
      amount_cents INTEGER NOT NULL DEFAULT 0,
      charge_cents INTEGER NOT NULL DEFAULT 0,
+     discount_cents INTEGER NOT NULL DEFAULT 0,
+     delivery_charge_cents INTEGER NOT NULL DEFAULT 0,
+     service_fee_cents INTEGER NOT NULL DEFAULT 0,
+     service_fee_mode TEXT NOT NULL DEFAULT 'FIXED',
+     service_fee_rate_bps INTEGER NOT NULL DEFAULT 0,
+     expected_cents INTEGER NOT NULL DEFAULT 0,
+     payout_ref TEXT NOT NULL DEFAULT '',
      note TEXT NOT NULL DEFAULT '',
      user_id INTEGER
    )`,
@@ -175,6 +182,13 @@ const MIGRATIONS = [
   `ALTER TABLE sales ADD COLUMN reversed_at TEXT`,
   `ALTER TABLE sales ADD COLUMN reversal_kind TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE sales ADD COLUMN reversal_note TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE courier_payouts ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE courier_payouts ADD COLUMN delivery_charge_cents INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE courier_payouts ADD COLUMN service_fee_cents INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE courier_payouts ADD COLUMN service_fee_mode TEXT NOT NULL DEFAULT 'FIXED'`,
+  `ALTER TABLE courier_payouts ADD COLUMN service_fee_rate_bps INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE courier_payouts ADD COLUMN expected_cents INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE courier_payouts ADD COLUMN payout_ref TEXT NOT NULL DEFAULT ''`,
 ];
 
 let schemaReady: Promise<void> | null = null;

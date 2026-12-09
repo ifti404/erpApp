@@ -207,7 +207,13 @@ export interface CourierPayout {
   method: string;
   amountCents: number;
   chargeCents: number;
+  discountCents?: number;
+  deliveryChargeCents?: number;
+  serviceFeeCents?: number;
+  serviceFeeMode?: string;
+  serviceFeeRateBps?: number;
   expectedCents: number;
+  payoutRef?: string;
   varianceCents: number;
   orderCount: number;
   note: string;
@@ -217,6 +223,7 @@ export interface CourierData {
   awaiting: CourierOrder[];
   methods: CourierMethodSummary[];
   payouts: CourierPayout[];
+  returnChargesCents?: number;
 }
 
 export interface CustomerDetail {
@@ -317,6 +324,11 @@ export const api = {
     orderIds: string[];
     amountCents: number;
     chargeCents?: number;
+    discountCents?: number;
+    serviceFeeCents?: number;
+    serviceFeeMode?: string;
+    serviceFeePercent?: number;
+    payoutRef?: string;
     note?: string;
   }) => post<{ payout: CourierPayout }>('/api/courier', body),
 
