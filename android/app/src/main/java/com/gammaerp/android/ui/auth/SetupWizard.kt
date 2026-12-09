@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.gammaerp.android.domain.parseAmount
 
@@ -48,19 +49,30 @@ data class SetupDraft(
     val accountName: String = "",
     val openingCents: Long = 0,
     val deliveryPartners: List<String> = emptyList(),
+    /** Pickup, home delivery and any other way that is not a courier. */
+    val pickupNames: List<String> = emptyList(),
     val expenseCategories: List<String> = emptyList(),
     val lockEnabled: Boolean = false,
     val orderPrefix: String = "ORD",
-    val selfPickupName: String = "Self Pickup",
+    /** True when this phone is linked to the shared online shop during setup. */
+    val online: Boolean = false,
+    val serverUrl: String = "",
+    val anonKey: String = "",
+    val email: String = "",
+    val password: String = "",
+    /** The first phone creates the shop; the second joins with a code. */
+    val createOnlineShop: Boolean = false,
+    val shopCode: String = "",
 )
 
-private val STEP_TITLES = listOf(
+private val BASE_STEPS = listOf(
     "Shop",
     "Money",
-    "Delivery partners",
+    "Delivery methods",
     "Expense categories",
     "App lock",
     "Order prefix",
+    "How it runs",
 )
 
 /**
@@ -85,13 +97,27 @@ fun ShopSetupWizard(
     var categories by remember { mutableStateOf(listOf<String>()) }
     var lockEnabled by rememberSaveable { mutableStateOf(false) }
     var prefix by rememberSaveable { mutableStateOf("ORD") }
-    var selfPickup by rememberSaveable { mutableStateOf("Self Pickup") }
+    var pickupDraft by rememberSaveable { mutableStateOf("") }
+    var pickups by remember { mutableStateOf(listOf("Self Pickup")) }
+    var online by rememberSaveable { mutableStateOf(false) }
+    var serverUrl by rememberSaveable { mutableStateOf("") }
+    var anonKey by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var firstPhone by rememberSaveable { mutableStateOf(true) }
+    var shopCode by rememberSaveable { mutableStateOf("") }
 
+    val steps = remember(online) {
+        if (online) BASE_STEPS + "Online shop" else BASE_STEPS
+    }
+    val onlineStep = BASE_STEPS.lastIndex + 1
     val canContinue = when (step) {
         0 -> shopName.isNotBlank()
+        onlineStep -> serverUrl.startsWith("https://") && anonKey.trim().length >= 20 &&
+            email.contains("@") && password.length >= 6 && (firstPhone || shopCode.isNotBlank())
         else -> true
     }
-    val last = step == STEP_TITLES.lastIndex
+    val last = step == steps.lastIndex
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
         Box(
@@ -113,12 +139,12 @@ fun ShopSetupWizard(
                 )
                 Text("Set up your shop", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "On this phone only. No account, no internet.",
+                    "Works with no internet. Link a second phone at the end if you want them shared.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "Step ${step + 1} of ${STEP_TITLES.size} · ${STEP_TITLES[step]}",
+                    "Step ${step + 1} of ${steps.size} · ${steps[step]}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -208,14 +234,39 @@ fun ShopSetupWizard(
                                 TextButton(onClick = { partners = partners - partner }) { Text("Remove") }
                             }
                         }
-                        OutlinedTextField(
-                            value = selfPickup,
-                            onValueChange = { selfPickup = it },
-                            label = { Text("Name for customer pickup") },
-                            supportingText = { Text("Orders under this name are never courier orders.") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("setup-pickup"),
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Self pickup, home delivery, anything that is not a courier. " +
+                                "A sale under these asks which account the money came into.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = pickupDraft,
+                                onValueChange = { pickupDraft = it },
+                                label = { Text("Add a pickup or own delivery") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("setup-pickup"),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(
+                                onClick = {
+                                    val clean = pickupDraft.trim()
+                                    if (clean.isNotEmpty() && pickups.none { it.equals(clean, true) }) {
+                                        pickups = pickups + clean
+                                    }
+                                    pickupDraft = ""
+                                },
+                                modifier = Modifier.testTag("setup-add-pickup"),
+                            ) { Text("Add") }
+                        }
+                        pickups.forEach { name ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { pickups = pickups - name }) { Text("Remove") }
+                            }
+                        }
                     }
                     3 -> {
                         Text(
@@ -267,7 +318,7 @@ fun ShopSetupWizard(
                             )
                         }
                     }
-                    else -> {
+                    5 -> {
                         Text(
                             "New orders are numbered with this prefix.",
                             style = MaterialTheme.typography.bodySmall,
@@ -286,6 +337,104 @@ fun ShopSetupWizard(
                             },
                             modifier = Modifier.fillMaxWidth().testTag("setup-prefix"),
                         )
+                    }
+                    6 -> {
+                        Text(
+                            "A shared shop keeps both phones on the same records and syncs them by itself. " +
+                                "Offline works exactly the same, and sharing can be turned on later.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        listOf(true to "Online first", false to "This phone only").forEach { (value, label) ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (online == value) MaterialTheme.colorScheme.secondaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    )
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        if (value) "Sign in now; both phones share everything"
+                                        else "No account; no data leaves this phone",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(onClick = { online = value }) { Text(if (online == value) "Chosen" else "Choose") }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    onlineStep -> {
+                        Text(
+                            "Use the Project URL and public anon key of your shop's Supabase project.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it.trim() },
+                            label = { Text("Project URL") },
+                            placeholder = { Text("https://xxxx.supabase.co") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth().testTag("setup-server"),
+                        )
+                        OutlinedTextField(
+                            value = anonKey,
+                            onValueChange = { anonKey = it.trim() },
+                            label = { Text("Public anon key") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("setup-anon-key"),
+                        )
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it.trim() },
+                            label = { Text("Email") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth().testTag("setup-email"),
+                        )
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth().testTag("setup-password"),
+                        )
+                        Text(
+                            "Six characters or more. An account that does not exist yet is created.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("This is the first phone", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "It creates the shared shop. The second phone joins with its code.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = firstPhone, onCheckedChange = { firstPhone = it })
+                        }
+                        if (!firstPhone) {
+                            OutlinedTextField(
+                                value = shopCode,
+                                onValueChange = { shopCode = it.trim() },
+                                label = { Text("Shop code from the first phone") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("setup-shop-code"),
+                            )
+                        }
                     }
                 }
 
@@ -316,10 +465,17 @@ fun ShopSetupWizard(
                                         accountName = accountName.trim(),
                                         openingCents = parseAmount(opening) ?: 0L,
                                         deliveryPartners = partners,
+                                        pickupNames = pickups,
                                         expenseCategories = categories,
                                         lockEnabled = lockEnabled,
                                         orderPrefix = prefix.ifBlank { "ORD" },
-                                        selfPickupName = selfPickup.ifBlank { "Self Pickup" },
+                                        online = online,
+                                        serverUrl = serverUrl.trim(),
+                                        anonKey = anonKey.trim(),
+                                        email = email.trim(),
+                                        password = password,
+                                        createOnlineShop = firstPhone,
+                                        shopCode = shopCode.trim(),
                                     ),
                                 )
                             }

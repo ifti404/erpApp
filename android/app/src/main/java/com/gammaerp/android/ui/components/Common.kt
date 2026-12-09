@@ -79,6 +79,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
@@ -189,57 +190,12 @@ fun ScreenScaffold(
                     BalanceTopButton()
                     actions()
                     com.gammaerp.android.ui.search.SearchActionButton()
-                    ProfileMenuButton()
                 },
             )
         },
         floatingActionButton = floatingActionButton,
         content = content,
     )
-}
-
-/**
- * Tapping the avatar opens the profile, and nothing else: settings, backup
- * and theme already live in the menu and Settings screen.
- */
-@Composable
-fun ProfileMenuButton(chrome: AppChrome = LocalAppChrome.current) {
-    IconButton(
-        onClick = chrome.onOpenProfile,
-        modifier = Modifier.semantics { contentDescription = "Profile" },
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(32.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                val photo by produceState<ImageBitmap?>(null, chrome.profilePhoto) {
-                    value = withContext(Dispatchers.IO) {
-                        runCatching {
-                            chrome.profilePhoto.takeIf { it.isNotBlank() }
-                                ?.let { android.graphics.BitmapFactory.decodeFile(it)?.asImageBitmap() }
-                        }.getOrNull()
-                    }
-                }
-                val image = photo
-                if (image != null) {
-                    Image(
-                        bitmap = image,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    )
-                } else {
-                    Text(
-                        text = initials(chrome.userName.ifBlank { chrome.shopName }),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-            }
-        }
-    }
 }
 
 /* --------------------------------------------------------------- money flow */
@@ -352,10 +308,15 @@ private fun ThemeMenuItem(
 @Composable
 fun ReloadOnResume(load: () -> Unit) {
     // A sync, or a record saved on another screen, bumps the revision: reload
-    // in place instead of waiting for the next resume.
+    // in place instead of waiting for the next resume. The revision the screen
+    // opened with is already loaded by its view model, so only a change reloads.
     val revision = LocalAppChrome.current.dataRevision
+    var seen by remember { mutableIntStateOf(revision) }
     LaunchedEffect(revision) {
-        if (revision > 0) load()
+        if (revision != seen) {
+            seen = revision
+            load()
+        }
     }
     // Opening and closing a sheet bounces the host through ON_RESUME; reload at
     // most twice a second so lists do not thrash while you work.
@@ -553,19 +514,29 @@ fun ConfirmDialog(
     onDismiss: () -> Unit,
     destructive: Boolean = false,
 ) {
+    val context = LocalContext.current
+    val haptics = LocalAppChrome.current.vibrationEnabled
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(onClick = {
+                hapticTap(context, haptics)
+                onConfirm()
+            }) {
                 Text(
                     confirmLabel,
                     color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            TextButton(onClick = {
+                hapticTap(context, haptics)
+                onDismiss()
+            }) { Text("Cancel") }
+        },
     )
 }
 
@@ -588,6 +559,8 @@ fun FormSheet(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden },
     )
+    val context = LocalContext.current
+    val haptics = LocalAppChrome.current.vibrationEnabled
     ModalBottomSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetState = sheetState,
@@ -617,7 +590,10 @@ fun FormSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Button(
-                        onClick = onPrimary,
+                        onClick = {
+                            hapticTap(context, haptics)
+                            onPrimary()
+                        },
                         enabled = primaryEnabled && !busy,
                         modifier = Modifier.weight(1f),
                     ) {

@@ -38,6 +38,10 @@ data class PurchasesUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val createOpen: Boolean = false,
+    /** Set when a saved purchase is opened to read its details. */
+    val detail: Purchase? = null,
+    /** Set when the paid amount, note or date of a saved purchase is corrected. */
+    val editing: Purchase? = null,
     val initialLines: List<DraftLine> = emptyList(),
     val supplierOpen: Boolean = false,
     val payTarget: Supplier? = null,
@@ -112,6 +116,55 @@ class PurchasesViewModel @Inject constructor(
     fun openCreate() = _state.update { it.copy(createOpen = true, initialLines = emptyList(), formError = null) }
 
     fun closeCreate() = _state.update { it.copy(createOpen = false, initialLines = emptyList(), formError = null) }
+
+    fun openDetail(purchase: Purchase) = _state.update { it.copy(detail = purchase) }
+
+    fun closeDetail() = _state.update { it.copy(detail = null) }
+
+    fun openEdit(purchase: Purchase) =
+        _state.update { it.copy(editing = purchase, detail = null, formError = null) }
+
+    fun closeEdit() = _state.update { it.copy(editing = null, formError = null) }
+
+    fun update(
+        paidCents: Long,
+        note: String,
+        discountCents: Long,
+        chargeCents: Long,
+        accountId: Int?,
+        channelId: Int?,
+        createdAt: String,
+        proofPath: String,
+    ) {
+        val editing = _state.value.editing ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true, formError = null) }
+            try {
+                val wallets = _state.value.wallets
+                val account = wallets.account(accountId)
+                val channel = wallets.channelsFor(accountId).firstOrNull { it.id == channelId }
+                api.updatePurchase(
+                    id = editing.id,
+                    paidCents = paidCents,
+                    note = note,
+                    discountCents = discountCents,
+                    chargeCents = chargeCents,
+                    proofPath = proofPath,
+                    flow = MoneyFlow(
+                        accountId = account?.id,
+                        accountName = account?.name.orEmpty(),
+                        channelId = channel?.id,
+                        channelName = channel?.name.orEmpty(),
+                    ),
+                    createdAt = createdAt,
+                )
+                _state.update { it.copy(busy = false, editing = null, notice = "Purchase updated") }
+                load()
+            } catch (caught: Exception) {
+                _state.update { it.copy(busy = false, formError = caught.message ?: "Could not save the purchase.") }
+            }
+        }
+    }
 
     fun openSupplierForm() = _state.update { it.copy(supplierOpen = true, formError = null) }
 

@@ -1,8 +1,9 @@
 -- GammaERP shared shop — run this once in the Supabase SQL editor.
 --
--- It creates four tables and the access rules that let two signed-in phones see
--- one shop and nothing else. The app stores whole rows as JSON, so no business
--- table is duplicated here and future app versions need no server change.
+-- It creates four tables, one private storage bucket and the access rules that let
+-- two signed-in phones see one shop and nothing else. The app stores whole rows as
+-- JSON, so no business table is duplicated here and future app versions need no
+-- server change.
 --
 -- After running it:
 --   1. Authentication -> Providers -> Email: turn "Confirm email" off if you want
@@ -148,3 +149,27 @@ grant select, insert, update, delete on public.shop_devices to authenticated;
 grant select, insert, update, delete on public.sync_rows to authenticated;
 grant execute on function public.is_member(uuid) to authenticated;
 grant execute on function public.claim_device(uuid, text) to authenticated;
+
+-- Photos and payment proofs ------------------------------------------------------
+-- One private bucket. Every object sits under this shop's id, so the same rules
+-- that protect the rows protect the pictures: only a member of that shop may read
+-- or write them. The app uploads to shop-files/<shop id>/<file name>.
+insert into storage.buckets (id, name, public)
+values ('shop-files', 'shop-files', false)
+on conflict (id) do nothing;
+
+drop policy if exists shop_files_read on storage.objects;
+create policy shop_files_read on storage.objects
+  for select to authenticated
+  using (bucket_id = 'shop-files' and public.is_member(((storage.foldername(name))[1])::uuid));
+
+drop policy if exists shop_files_insert on storage.objects;
+create policy shop_files_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'shop-files' and public.is_member(((storage.foldername(name))[1])::uuid));
+
+drop policy if exists shop_files_update on storage.objects;
+create policy shop_files_update on storage.objects
+  for update to authenticated
+  using (bucket_id = 'shop-files' and public.is_member(((storage.foldername(name))[1])::uuid))
+  with check (bucket_id = 'shop-files' and public.is_member(((storage.foldername(name))[1])::uuid));

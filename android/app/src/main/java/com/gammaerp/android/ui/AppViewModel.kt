@@ -10,6 +10,7 @@ import com.gammaerp.android.data.local.AutoBackup
 import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.data.local.ShopProfile
 import com.gammaerp.android.data.sync.SyncEngine
+import com.gammaerp.android.data.sync.summary
 import com.gammaerp.android.ui.auth.SetupDraft
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -49,6 +50,8 @@ data class AppUiState(
     val syncMessage: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val colorPalette: ColorPalette = ColorPalette.TEAL,
+    /** Destination keys shown in the bottom bar; empty means the default list. */
+    val bottomBarKeys: List<String> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
 )
@@ -102,6 +105,7 @@ class AppViewModel @Inject constructor(
         syncMessage,
         prefs.navHintSeen,
         lastBackupAt,
+        prefs.bottomBar,
     ) { values ->
         val shop = values[0] as ShopProfile?
         val theme = values[1] as ThemeMode
@@ -125,6 +129,7 @@ class AppViewModel @Inject constructor(
             syncMessage = values[15] as String?,
             hintSeen = values[16] as Boolean,
             lastBackupAt = values[17] as Long,
+            bottomBarKeys = values[18] as List<String>,
             themeMode = theme,
             colorPalette = palette,
             busy = isBusy,
@@ -161,8 +166,11 @@ class AppViewModel @Inject constructor(
             lastBackupAt.value = runCatching { store.lastAutoBackupAt() }.getOrDefault(0L)
         }
         // A sale rung here should reach the other phone without anyone pressing
-        // a button. Debounced, and skipped while a sync is already running.
+        // a button. Debounced, and skipped while a sync is already running. The
+        // revision already on disk came from an earlier session: the resume sync
+        // deals with it, so only edits made from now on queue a pass.
         viewModelScope.launch {
+            syncedRevision = store.dataChanges.value
             store.dataChanges.collect { revision ->
                 if (!suppressChangeSync && revision != syncedRevision) scheduleSyncAfterWrite()
             }
@@ -220,25 +228,49 @@ class AppViewModel @Inject constructor(
             busy.value = true
             error.value = null
             try {
+                // Link the shared shop first: if the server refuses, nothing local is
+                // written and the wizard can be corrected instead of half-set-up.
+                if (draft.online) linkOnline(draft)
                 store.completeSetup(
                     shopName = draft.shopName,
                     ownerName = draft.ownerName,
                     accountName = draft.accountName,
                     openingCents = draft.openingCents,
                     deliveryPartners = draft.deliveryPartners,
+                    pickupNames = draft.pickupNames,
                     expenseCategories = draft.expenseCategories,
                     lockEnabled = draft.lockEnabled,
                     orderPrefix = draft.orderPrefix,
-                    selfPickupName = draft.selfPickupName,
                 )
                 profile.value = store.profile()
                 lockEnabled.value = draft.lockEnabled
                 setupNeeded.value = store.needsSetup()
+                if (draft.online) {
+                    // Quiet: a shop with nothing in it still needs its first upload.
+                    runCatching { syncEngine.syncNow() }
+                }
             } catch (caught: Exception) {
                 error.value = caught.message ?: "Could not set up the shop."
             } finally {
                 busy.value = false
             }
+        }
+    }
+
+    /**
+     * Signs in during setup, creating the account when it does not exist yet,
+     * then creates or joins the shared shop. Throws with a message the owner can act on.
+     */
+    private suspend fun linkOnline(draft: SetupDraft) {
+        syncEngine.connect(draft.serverUrl, draft.anonKey)
+        val existing = runCatching {
+            syncEngine.signIn(draft.email, draft.password, createAccount = false)
+        }
+        if (existing.isFailure) syncEngine.signIn(draft.email, draft.password, createAccount = true)
+        if (draft.createOnlineShop) {
+            syncEngine.createShop(draft.shopName)
+        } else {
+            syncEngine.joinShop(draft.shopCode)
         }
     }
 
@@ -253,6 +285,10 @@ class AppViewModel @Inject constructor(
 
     fun setColorPalette(palette: ColorPalette) {
         viewModelScope.launch { prefs.setColorPalette(palette) }
+    }
+
+    fun setBottomBar(keys: List<String>) {
+        viewModelScope.launch { prefs.setBottomBar(keys) }
     }
 
     fun dismissError() {
@@ -273,22 +309,7 @@ class AppViewModel @Inject constructor(
                 syncMessage.value = "Set up the shared shop first."
                 return@launch
             }
-            syncBusy.value = true
-            suppressChangeSync = true
-            try {
-                val outcome = syncEngine.syncNow()
-                val sent = if (outcome.pushed == 1) "1 change sent" else "${outcome.pushed} changes sent"
-                val got = if (outcome.pulled == 0) "nothing new" else "${outcome.pulled} rows received"
-                syncMessage.value = "$sent, $got"
-                lastAutoSyncAt = System.currentTimeMillis()
-            } catch (caught: Exception) {
-                syncMessage.value = caught.message ?: "Could not reach the server."
-            } finally {
-                syncedRevision = store.dataChanges.value
-                suppressChangeSync = false
-                syncBusy.value = false
-                refreshPending()
-            }
+            runSync(announce = true)
         }
     }
 
@@ -305,18 +326,7 @@ class AppViewModel @Inject constructor(
             val now = System.currentTimeMillis()
             if (now - lastAutoSyncAt < AUTO_SYNC_INTERVAL_MS) return@launch
             lastAutoSyncAt = now
-            syncBusy.value = true
-            suppressChangeSync = true
-            try {
-                syncEngine.syncNow()
-            } catch (_: Exception) {
-                // Offline is the normal case; keep the numbers on the phone.
-            } finally {
-                syncedRevision = store.dataChanges.value
-                suppressChangeSync = false
-                syncBusy.value = false
-                refreshPending()
-            }
+            runSync(announce = false)
         }
     }
 
@@ -338,18 +348,34 @@ class AppViewModel @Inject constructor(
                 waited++
             }
             if (syncBusy.value) return@launch
-            syncBusy.value = true
-            suppressChangeSync = true
-            try {
-                syncEngine.syncNow()
-            } catch (_: Exception) {
-                // Offline is normal; the change stays queued for the next try.
-            } finally {
-                syncedRevision = store.dataChanges.value
-                suppressChangeSync = false
-                syncBusy.value = false
-                refreshPending()
-            }
+            runSync(announce = false)
+        }
+    }
+
+    /**
+     * The one place a sync runs: busy flag, self-write suppression, pending dot
+     * and revision bookkeeping. [announce] is true only for the header button;
+     * the quiet passes keep failures to themselves.
+     */
+    private suspend fun runSync(announce: Boolean) {
+        val before = store.dataChanges.value
+        syncBusy.value = true
+        suppressChangeSync = true
+        try {
+            val outcome = syncEngine.syncNow()
+            lastAutoSyncAt = System.currentTimeMillis()
+            if (announce) syncMessage.value = outcome.summary()
+        } catch (caught: Exception) {
+            // Offline is the normal case; the change stays queued for the next try.
+            if (announce) syncMessage.value = caught.message ?: "Could not reach the server."
+        } finally {
+            // A write made during the pass was not part of it: leave the revision
+            // unsynced so the next edit or resume sends it, rather than claiming
+            // it already went out.
+            if (store.dataChanges.value == before) syncedRevision = before
+            suppressChangeSync = false
+            syncBusy.value = false
+            refreshPending()
         }
     }
 

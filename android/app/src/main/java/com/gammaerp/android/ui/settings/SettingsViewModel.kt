@@ -31,11 +31,16 @@ data class ChannelDraft(
     val name: String = "",
 )
 
-data class MethodDraft(val id: Int = 0, val name: String = "")
+data class MethodDraft(
+    val id: Int = 0,
+    val name: String = "",
+    val group: String = "Courier",
+)
 
 data class SettingsUiState(
     val wallets: WalletData = WalletData(),
     val deliveryMethods: List<DeliveryMethod> = emptyList(),
+    val categories: List<String> = emptyList(),
     val loading: Boolean = true,
     val busy: Boolean = false,
     val error: String? = null,
@@ -71,6 +76,7 @@ class SettingsViewModel @Inject constructor(
                 coroutineScope {
                     val wallets = async { store.wallets() }
                     val methods = async { store.deliveryMethods() }
+                    val categories = async { store.expenseCategories() }
                     val lock = async { store.flag("app_lock") == "1" }
                     val sync = async { prefs.syncSnapshot() }
                     val shared = sync.await()
@@ -78,6 +84,7 @@ class SettingsViewModel @Inject constructor(
                         it.copy(
                             wallets = wallets.await(),
                             deliveryMethods = methods.await(),
+                            categories = categories.await(),
                             lockEnabled = lock.await(),
                             sharedMember = shared.joined && !shared.isOwner,
                             loading = false,
@@ -239,12 +246,21 @@ class SettingsViewModel @Inject constructor(
 
     fun openMethod(id: Int? = null) {
         val method = _state.value.deliveryMethods.firstOrNull { it.id == id }
-        _state.update { it.copy(methodDraft = MethodDraft(method?.id ?: 0, method?.name.orEmpty()), error = null) }
+        _state.update {
+            it.copy(
+                methodDraft = MethodDraft(
+                    id = method?.id ?: 0,
+                    name = method?.name.orEmpty(),
+                    group = method?.group ?: "Courier",
+                ),
+                error = null,
+            )
+        }
     }
 
     fun closeMethod() = _state.update { it.copy(methodDraft = null) }
 
-    fun saveMethod(name: String) {
+    fun saveMethod(name: String, group: String) {
         if (name.isBlank()) {
             _state.update { it.copy(error = "Give the delivery method a name.") }
             return
@@ -254,9 +270,9 @@ class SettingsViewModel @Inject constructor(
             _state.update { it.copy(busy = true, error = null) }
             try {
                 if (draft.id == 0) {
-                    store.addDeliveryMethod(name)
+                    store.addDeliveryMethod(name, group)
                 } else {
-                    store.renameDeliveryMethod(draft.id, name)
+                    store.updateDeliveryMethod(draft.id, name, group)
                 }
                 _state.update { it.copy(busy = false, methodDraft = null, notice = "Delivery method saved") }
                 load()
@@ -274,6 +290,36 @@ class SettingsViewModel @Inject constructor(
                 load()
             } catch (caught: Exception) {
                 _state.update { it.copy(error = caught.message ?: "Could not remove the method.") }
+            }
+        }
+    }
+
+    /* ------------------------------------------------------ expense categories */
+
+    fun addCategory(name: String) {
+        if (name.isBlank()) {
+            _state.update { it.copy(error = "Give the category a name.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                store.addExpenseCategory(name.trim())
+                _state.update { it.copy(notice = "Category saved") }
+                load()
+            } catch (caught: Exception) {
+                _state.update { it.copy(error = caught.message ?: "Could not save the category.") }
+            }
+        }
+    }
+
+    fun deleteCategory(name: String) {
+        viewModelScope.launch {
+            try {
+                store.deleteExpenseCategory(name)
+                _state.update { it.copy(notice = "$name removed") }
+                load()
+            } catch (caught: Exception) {
+                _state.update { it.copy(error = caught.message ?: "Could not remove the category.") }
             }
         }
     }

@@ -129,8 +129,10 @@ class SyncTest {
         }
         assertEquals(0, skippedNewer)
         assertEquals("Newer name", store.products().firstOrNull { it.id == rice.id }?.name)
-        // The lost local edit is recorded rather than silently dropped.
-        assertTrue(store.activity().any { it.action == "sync.skipped" })
+        // The clash is kept as a conflict for the owner to decide, not dropped.
+        assertTrue(
+            engine.conflicts().any { it.table == "products" && it.rowId == rice.id.toString() },
+        )
     }
 
     @Test

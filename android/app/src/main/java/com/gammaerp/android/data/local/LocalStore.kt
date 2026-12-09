@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.gammaerp.android.data.BackupDocument
+import com.gammaerp.android.data.COURIER_GROUP
 import com.gammaerp.android.data.CourierData
 import com.gammaerp.android.data.CourierMethod
 import com.gammaerp.android.data.CourierPayout
@@ -66,7 +67,17 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class DeliveryMethod(val id: Int, val name: String)
+/**
+ * One way an order reaches the customer. [group] is the whole story: only a
+ * method in the Courier group waits for a payout and appears on the courier screen.
+ */
+data class DeliveryMethod(
+    val id: Int,
+    val name: String,
+    val group: String = COURIER_GROUP,
+) {
+    val isCourier: Boolean get() = group.equals(COURIER_GROUP, ignoreCase = true)
+}
 private data class SaleLineDraft(val product: Product, val variantId: Int?, val variantLabel: String, val qty: Int, val lineTotal: Long, val unitCostCents: Long = product.costCents)
 
 /** A problem the owner can fix (empty name, not enough stock, and so on). */
@@ -195,11 +206,42 @@ class LocalStore @Inject constructor(
         put("channel_name", flow.channelName.trim().take(60))
     }
 
+    /**
+     * One shop-wide order number. The stored counter is shared through sync and
+     * only moves forward; the highest order already on this phone is the floor, so
+     * a phone that has been offline still never repeats a number it can see.
+     */
     private fun nextOrderNo(db: SQLiteDatabase): Int {
-        val current = setting(db, "order_seq")?.toIntOrNull() ?: 0
-        val next = current + 1
+        val stored = setting(db, "order_seq")?.toIntOrNull() ?: 0
+        val used = db.rawQuery("SELECT COALESCE(MAX(order_no), 0) FROM sales", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val next = maxOf(stored, used) + 1
         putSetting(db, "order_seq", next.toString())
         return next
+    }
+
+    /**
+     * Only the second phone onwards adds its device number to a record id. Both
+     * phones can mint ORD-000005 while offline; the row ids then stay apart, and
+     * the shared counter keeps the visible numbers moving forward.
+     */
+    private fun deviceSuffix(db: SQLiteDatabase): String {
+        val index = setting(db, ShopDatabase.DEVICE_INDEX_KEY)?.toIntOrNull() ?: 0
+        return if (index > 0) "-$index" else ""
+    }
+
+    /** The group a delivery method belongs to, for the order being written now. */
+    private fun deliveryGroupFor(db: SQLiteDatabase, method: String): String {
+        val clean = method.trim()
+        if (clean.isEmpty()) return ""
+        val saved = db.rawQuery(
+            "SELECT group_name FROM delivery_methods WHERE name = ? COLLATE NOCASE",
+            arrayOf(clean),
+        ).use { if (it.moveToFirst()) it.getString(0).orEmpty().ifBlank { COURIER_GROUP } else null }
+        if (saved != null) return saved
+        // No such method on this phone (deleted, or an order from the other phone):
+        // fall back to the one rule older shops had.
+        return if (clean.equals(selfPickupPartner, ignoreCase = true)) "Pickup" else COURIER_GROUP
     }
 
     private fun nextTransactionId(db: SQLiteDatabase, prefix: String, table: String): String {
@@ -259,10 +301,11 @@ class LocalStore @Inject constructor(
         accountName: String,
         openingCents: Long,
         deliveryPartners: List<String>,
+        /** Non-courier ways the shop hands an order over: pickup, home delivery, … */
+        pickupNames: List<String> = emptyList(),
         expenseCategories: List<String>,
         lockEnabled: Boolean,
         orderPrefix: String,
-        selfPickupName: String,
     ) = write { db ->
         val name = shopName.trim().take(80)
         if (name.isEmpty()) throw StoreException("Give the shop a name.")
@@ -272,8 +315,8 @@ class LocalStore @Inject constructor(
         putSetting(db, "app_lock", if (lockEnabled) "1" else "0")
         val prefix = orderPrefix.trim().uppercase().filter { it.isLetterOrDigit() }.take(6).ifBlank { "ORD" }
         putSetting(db, "order_prefix", prefix)
-        val pickup = selfPickupName.trim().take(40)
-        putSetting(db, "self_pickup_partner", pickup.ifBlank { "Self Pickup" })
+        // Older orders are still matched against this one name, so keep it set.
+        putSetting(db, "self_pickup_partner", pickupNames.firstOrNull { it.isNotBlank() } ?: "Self Pickup")
 
         val account = accountName.trim().take(80)
         if (account.isNotEmpty()) {
@@ -297,6 +340,23 @@ class LocalStore @Inject constructor(
                     ContentValues().apply {
                         put("name", partner)
                         put("position", index)
+                        put("group_name", COURIER_GROUP)
+                    },
+                )
+            }
+        // The pickup names come from their own list and are never courier orders.
+        pickupNames.map { it.trim().take(40) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .filter { name -> deliveryPartners.none { it.trim().equals(name, ignoreCase = true) } }
+            .forEachIndexed { index, name ->
+                db.insertOrThrow(
+                    "delivery_methods",
+                    null,
+                    ContentValues().apply {
+                        put("name", name)
+                        put("position", deliveryPartners.size + index)
+                        put("group_name", "Pickup")
                     },
                 )
             }
@@ -973,7 +1033,8 @@ class LocalStore @Inject constructor(
             resolvedCustomerId = insertCustomer(db, snapshot.first, snapshot.second, snapshot.third)
         }
 
-        val saleId = orderLabel(orderNo, orderPrefix)
+        val saleId = orderLabel(orderNo, orderPrefix) + deviceSuffix(db)
+        val deliveryGroup = deliveryGroupFor(db, deliveryMethod)
         val paymentMethod = when {
             due > 0 -> "credit"
             advance >= total -> "cash"
@@ -988,6 +1049,7 @@ class LocalStore @Inject constructor(
             put("customer_phone", snapshot.second)
             put("customer_address", snapshot.third)
             put("delivery_method", deliveryMethod.trim().take(40))
+            put("delivery_group", deliveryGroup)
             put("payment_method", paymentMethod)
             put("subtotal_cents", subtotal)
             put("discount_cents", discount)
@@ -1060,6 +1122,7 @@ class LocalStore @Inject constructor(
             customerPhone = snapshot.second,
             customerAddress = snapshot.third,
             deliveryMethod = deliveryMethod.trim().take(40),
+            deliveryGroup = deliveryGroup,
             paymentMethod = paymentMethod,
             accountId = flow.accountId,
             accountName = flow.accountName,
@@ -1190,6 +1253,7 @@ class LocalStore @Inject constructor(
         val values = ContentValues().apply {
             put("customer_name", customerName.trim().take(120)); put("customer_phone", phone.trim().take(40))
             put("customer_address", address.trim().take(240)); put("delivery_method", deliveryMethod.trim().take(40))
+            put("delivery_group", deliveryGroupFor(db, deliveryMethod))
             put("tracking_id", trackingId.trim().take(60))
             put("note", note.trim().take(240)); put("created_at", transactionTimestamp(createdAt))
         }
@@ -1266,7 +1330,8 @@ class LocalStore @Inject constructor(
         val due = maxOf(0, total - advance - cod)
         val values = ContentValues().apply {
             put("customer_name", customerName.trim().take(120)); put("customer_phone", phone.trim().take(40)); put("customer_address", address.trim().take(240))
-            put("delivery_method", deliveryMethod.trim().take(40)); put("discount_cents", discount); put("delivery_charge_cents", delivery)
+            put("delivery_method", deliveryMethod.trim().take(40)); put("delivery_group", deliveryGroupFor(db, deliveryMethod))
+            put("discount_cents", discount); put("delivery_charge_cents", delivery)
             put("subtotal_cents", subtotal)
             put("total_cents", total); put("advance_cents", advance); put("cod_cents", cod); put("cost_cents", drafts.sumOf { it.unitCostCents * it.qty })
             put("tracking_id", trackingId.trim().take(60))
@@ -1541,6 +1606,76 @@ class LocalStore @Inject constructor(
         db.insertOrThrow("expenses", null, values)
     }
 
+    /** Corrects an expense in place; no stock or party balance depends on it. */
+    suspend fun updateExpense(
+        id: String,
+        category: String,
+        amountCents: Long,
+        note: String,
+        discountCents: Long = 0,
+        chargeCents: Long = 0,
+        proofPath: String = "",
+        flow: MoneyFlow = MoneyFlow(),
+        createdAt: String? = null,
+    ) = write { db ->
+        val cleanCategory = category.trim().take(40)
+        if (cleanCategory.isEmpty()) throw StoreException("Choose an expense category.")
+        if (amountCents <= 0) throw StoreException("Enter an expense amount greater than zero.")
+        val values = ContentValues().apply {
+            put("category", cleanCategory)
+            put("amount_cents", amountCents)
+            put("discount_cents", maxOf(0, minOf(discountCents, amountCents)))
+            put("charge_cents", maxOf(0, chargeCents))
+            putFlow(flow)
+            put("note", note.trim().take(240))
+            put("proof_path", proofPath.trim().take(200))
+            if (createdAt != null) put("created_at", transactionTimestamp(createdAt))
+        }
+        val updated = db.update("expenses", values, "id = ?", arrayOf(id))
+        if (updated == 0) throw StoreException("That expense is no longer on this phone.")
+        logActivity(db, "updated", "expense", id, "")
+    }
+
+    /**
+     * Corrects what was paid, the note and the date of a purchase. The item
+     * lines stay as recorded: stock already moved with them.
+     */
+    suspend fun updatePurchase(
+        id: String,
+        paidCents: Long,
+        note: String,
+        discountCents: Long = 0,
+        chargeCents: Long = 0,
+        proofPath: String = "",
+        flow: MoneyFlow = MoneyFlow(),
+        createdAt: String? = null,
+    ) = write { db ->
+        val subtotal = db.rawQuery(
+            "SELECT COALESCE(SUM(line_total_cents), 0), COUNT(*) FROM purchase_items WHERE purchase_id = ?",
+            arrayOf(id),
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) 0L to 0
+            else cursor.getLong(0) to cursor.getInt(1)
+        }
+        if (subtotal.second == 0) throw StoreException("That purchase is no longer on this phone.")
+        val discount = minOf(maxOf(0, discountCents), subtotal.first)
+        val charge = maxOf(0, chargeCents)
+        val total = subtotal.first - discount + charge
+        val paid = minOf(maxOf(0, paidCents), total)
+        val values = ContentValues().apply {
+            put("total_cents", total)
+            put("paid_cents", paid)
+            put("discount_cents", discount)
+            put("charge_cents", charge)
+            putFlow(flow)
+            put("note", note.trim().take(240))
+            put("proof_path", proofPath.trim().take(200))
+            if (createdAt != null) put("created_at", transactionTimestamp(createdAt))
+        }
+        db.update("purchases", values, "id = ?", arrayOf(id))
+        logActivity(db, "updated", "purchase", id, "")
+    }
+
     /* --------------------------------------------------------------- courier */
 
     suspend fun courier(): CourierData = read { db ->
@@ -1550,6 +1685,8 @@ class LocalStore @Inject constructor(
                WHERE s.cod_cents > 0 AND s.payout_id IS NULL AND s.reversed_at IS NULL
                  AND s.delivery_status <> 'PAID' AND s.delivery_status <> 'CANCELLED'
                  AND s.delivery_method <> '' AND s.delivery_method <> ? COLLATE NOCASE
+                 AND (s.delivery_group = 'Courier'
+                      OR (s.delivery_group = '' AND s.delivery_method IS NOT NULL))
                ORDER BY s.created_at ASC, s.id ASC LIMIT 300""",
             arrayOf<String?>(selfPickupPartner),
         ).rows { it.toSale() }
@@ -2527,11 +2664,19 @@ class LocalStore @Inject constructor(
     /* ----------------------------------------------------- delivery methods */
 
     suspend fun deliveryMethods(): List<DeliveryMethod> = read { db ->
-        db.rawQuery("SELECT id, name FROM delivery_methods ORDER BY position ASC, name COLLATE NOCASE ASC")
-            .rows { cursor -> DeliveryMethod(cursor.int("id"), cursor.text("name")) }
+        db.rawQuery(
+            "SELECT id, name, group_name FROM delivery_methods " +
+                "ORDER BY position ASC, name COLLATE NOCASE ASC",
+        ).rows { cursor ->
+            DeliveryMethod(
+                id = cursor.int("id"),
+                name = cursor.text("name"),
+                group = cursor.text("group_name").ifBlank { COURIER_GROUP },
+            )
+        }
     }
 
-    suspend fun addDeliveryMethod(name: String) = write { db ->
+    suspend fun addDeliveryMethod(name: String, group: String = COURIER_GROUP) = write { db ->
         val clean = name.trim().take(40)
         if (clean.isEmpty()) throw StoreException("Give the delivery method a name.")
         val exists = db.rawQuery("SELECT id FROM delivery_methods WHERE name = ? COLLATE NOCASE", arrayOf(clean))
@@ -2547,34 +2692,45 @@ class LocalStore @Inject constructor(
             ContentValues().apply {
                 put("name", clean)
                 put("position", position)
+                put("group_name", cleanGroup(group))
             },
         )
     }
 
-    suspend fun renameDeliveryMethod(id: Int, name: String) = write { db ->
+    suspend fun updateDeliveryMethod(id: Int, name: String, group: String) = write { db ->
         val clean = name.trim().take(40)
         if (clean.isEmpty()) throw StoreException("Give the delivery method a name.")
+        val groupName = cleanGroup(group)
         val previous = db.rawQuery("SELECT name FROM delivery_methods WHERE id = ?", arrayOf(id.toString()))
             .use { if (it.moveToFirst()) it.getString(0) else null }
             ?: throw StoreException("Delivery method not found.")
         db.update(
             "delivery_methods",
-            ContentValues().apply { put("name", clean) },
+            ContentValues().apply {
+                put("name", clean)
+                put("group_name", groupName)
+            },
             "id = ?",
             arrayOf(id.toString()),
         )
-        // Keep existing orders on the new name so filters still line up.
+        // Orders keep their own snapshot, so a rename must carry the old name over.
         if (previous != clean) {
             db.execSQL(
-                "UPDATE sales SET delivery_method = ? WHERE delivery_method = ?",
+                "UPDATE sales SET delivery_method = ? WHERE delivery_method = ? COLLATE NOCASE",
                 arrayOf<Any?>(clean, previous),
             )
             db.execSQL(
-                "UPDATE courier_payouts SET method = ? WHERE method = ?",
+                "UPDATE courier_payouts SET method = ? WHERE method = ? COLLATE NOCASE",
                 arrayOf<Any?>(clean, previous),
             )
         }
+        db.execSQL(
+            "UPDATE sales SET delivery_group = ? WHERE delivery_method = ? COLLATE NOCASE AND delivery_group <> ''",
+            arrayOf<Any?>(groupName, clean),
+        )
     }
+
+    private fun cleanGroup(group: String): String = group.trim().take(40).ifBlank { COURIER_GROUP }
 
     suspend fun deleteDeliveryMethod(id: Int) = write { db ->
         db.delete("delivery_methods", "id = ?", arrayOf(id.toString()))
@@ -2806,6 +2962,7 @@ class LocalStore @Inject constructor(
             customerPhone = text("customer_phone"),
             customerAddress = text("customer_address"),
             deliveryMethod = text("delivery_method"),
+            deliveryGroup = text("delivery_group"),
             paymentMethod = text("payment_method").ifBlank { "cash" },
             accountId = intOrNull("account_id"),
             accountName = text("account_name"),

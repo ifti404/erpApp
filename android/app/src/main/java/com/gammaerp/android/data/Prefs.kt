@@ -28,6 +28,7 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
         val KPI = stringPreferencesKey("kpi_mode")
         val VIBRATION = booleanPreferencesKey("vibration_enabled")
         val NAV_HINT = booleanPreferencesKey("nav_hint_seen")
+        val BOTTOM_BAR = stringPreferencesKey("bottom_bar")
 
         val SYNC_URL = stringPreferencesKey("sync_url")
         val SYNC_ANON_KEY = stringPreferencesKey("sync_anon_key")
@@ -73,6 +74,22 @@ class Prefs @Inject constructor(@ApplicationContext private val context: Context
 
     suspend fun setVibrationEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.VIBRATION] = enabled }
+    }
+
+    /**
+     * Which destinations sit in the bottom bar. The rest go into the More sheet.
+     * Empty means the app's default list; the order is the bar's order.
+     */
+    val bottomBar: Flow<List<String>> = context.dataStore.data.map { stored ->
+        stored[Keys.BOTTOM_BAR]
+            ?.split(',')
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+    }
+
+    suspend fun setBottomBar(keys: List<String>) {
+        context.dataStore.edit { it[Keys.BOTTOM_BAR] = keys.joinToString(",") }
     }
 
     /* ------------------------------------------------------------------ sync */

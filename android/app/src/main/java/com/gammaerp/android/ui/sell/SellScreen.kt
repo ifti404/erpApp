@@ -278,7 +278,9 @@ private fun OrderSheet(
     onSubmit: (String, Long, Long, Long, Long, String, NewParty, String) -> Unit,
 ) {
     val methods = state.deliveryMethods
-    var delivery by remember(methods) { mutableStateOf(methods.firstOrNull().orEmpty()) }
+    // Courier methods first: that is what most shops hand over with.
+    val ordered = methods.sortedByDescending { it.isCourier }
+    var delivery by remember(methods) { mutableStateOf(ordered.firstOrNull()?.name.orEmpty()) }
     var discount by remember { mutableStateOf("") }
     var deliveryCharge by remember { mutableStateOf("") }
     var advance by remember { mutableStateOf("") }
@@ -438,22 +440,31 @@ private fun OrderSheet(
         Spacer(Modifier.height(14.dp))
         DropdownField(
             label = "Delivery method",
-            options = methods,
+            options = ordered.map { it.name },
             selected = delivery.takeIf { it.isNotBlank() },
-            optionLabel = { it },
+            optionLabel = { name ->
+                val method = ordered.firstOrNull { it.name == name }
+                if (method == null || method.isCourier) name else "$name · ${method.group}"
+            },
             onSelect = { delivery = it },
             placeholder = "Choose",
         )
-
-        Spacer(Modifier.height(14.dp))
-        AccountChannelFields(
-            wallets = state.wallets,
-            accountId = state.accountId,
-            channelId = state.channelId,
-            onAccount = onAccount,
-            onChannel = onChannel,
-            accountLabel = "Money goes into",
-        )
+        val method = ordered.firstOrNull { it.name == delivery }
+        val courier = method?.isCourier ?: true
+        val collectedNow = advanceCents > 0 || advanceCents + codCents >= total
+        // A courier order is settled at payout; anything handed over at the counter
+        // has to say which account received the money.
+        if (!courier || collectedNow || advanceCents > 0) {
+            Spacer(Modifier.height(14.dp))
+            AccountChannelFields(
+                wallets = state.wallets,
+                accountId = state.accountId,
+                channelId = state.channelId,
+                onAccount = onAccount,
+                onChannel = onChannel,
+                accountLabel = if (courier) "Advance received into" else "Money received into",
+            )
+        }
 
         Spacer(Modifier.height(12.dp))
         AmountField(label = "Discount", value = discount, onValueChange = { discount = it })

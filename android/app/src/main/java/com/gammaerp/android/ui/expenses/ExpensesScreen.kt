@@ -1,9 +1,11 @@
 package com.gammaerp.android.ui.expenses
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.gammaerp.android.data.Expense
 import com.gammaerp.android.data.WalletData
 import com.gammaerp.android.data.local.ProofFiles
 import com.gammaerp.android.domain.formatDateTime
@@ -56,7 +59,9 @@ import com.gammaerp.android.ui.components.EmptyState
 import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.FormSheet
 import com.gammaerp.android.ui.components.CopyIconButton
+import com.gammaerp.android.ui.components.KeyValueRow
 import com.gammaerp.android.ui.components.LoadingState
+import com.gammaerp.android.ui.components.pressScale
 import com.gammaerp.android.ui.components.ScreenScaffold
 import com.gammaerp.android.ui.components.StatGrid
 import com.gammaerp.android.ui.components.StatItem
@@ -134,7 +139,10 @@ fun ExpensesScreen(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.openDetail(expense) }
+                        .pressScale(),
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(14.dp),
@@ -176,20 +184,71 @@ fun ExpensesScreen(
         }
     }
 
-    if (state.createOpen) {
+    state.detail?.let { expense ->
+        ExpenseDetailSheet(
+            expense = expense,
+            onEdit = { viewModel.openEdit(expense) },
+            onDismiss = viewModel::closeDetail,
+        )
+    }
+
+    if (state.sheetOpen) {
         ExpenseSheet(
+            editing = state.editing,
             wallets = state.wallets,
             categories = state.categories,
             busy = state.busy,
             formError = state.formError,
             onDismiss = viewModel::closeCreate,
-            onSave = viewModel::create,
+            onSave = { category, amount, note, discount, charge, accountId, channelId, createdAt, proof ->
+                if (state.editing == null) {
+                    viewModel.create(category, amount, note, discount, charge, accountId, channelId, createdAt, proof)
+                } else {
+                    viewModel.update(category, amount, note, discount, charge, accountId, channelId, createdAt, proof)
+                }
+            },
         )
     }
 }
 
 @Composable
+private fun ExpenseDetailSheet(
+    expense: Expense,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    FormSheet(
+        title = expense.category,
+        onDismiss = onDismiss,
+        primaryLabel = "Edit expense",
+        onPrimary = onEdit,
+    ) {
+        Text(formatDateTime(expense.createdAt), style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow("Expense ID", expense.id)
+        KeyValueRow("Amount", money(expense.amountCents))
+        if (expense.discountCents > 0) KeyValueRow("Discount", "− ${money(expense.discountCents)}")
+        if (expense.chargeCents > 0) KeyValueRow("Extra charge", "+ ${money(expense.chargeCents)}")
+        KeyValueRow("Net cost", money(expense.netCents), emphasize = true)
+        KeyValueRow("Paid from", expense.accountName.ifBlank { "Not selected" })
+        if (expense.channelName.isNotBlank()) KeyValueRow("Channel", expense.channelName)
+        if (expense.note.isNotBlank()) KeyValueRow("Note", expense.note)
+        if (expense.proofPath.isNotBlank()) {
+            TextButton(onClick = {
+                if (!ProofFiles.open(context, expense.proofPath)) {
+                    Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("View payment proof") }
+        }
+    }
+}
+
+@Composable
 private fun ExpenseSheet(
+    editing: Expense?,
     wallets: WalletData,
     categories: List<String>,
     busy: Boolean,
@@ -197,21 +256,41 @@ private fun ExpenseSheet(
     onDismiss: () -> Unit,
     onSave: (String, Long, String, Long, Long, Int?, Int?, String, String) -> Unit,
 ) {
-    var category by remember(categories) { mutableStateOf(categories.firstOrNull().orEmpty()) }
-    var amount by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var discount by remember { mutableStateOf("") }
-    var charge by remember { mutableStateOf("") }
-    var createdAt by remember { mutableStateOf(java.time.Instant.now().toString()) }
-    var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
-    var channelId by remember { mutableStateOf<Int?>(null) }
-    var proof by remember { mutableStateOf("") }
+    var category by remember(editing, categories) {
+        mutableStateOf(editing?.category ?: categories.firstOrNull().orEmpty())
+    }
+    var amount by remember(editing) {
+        mutableStateOf(editing?.let { com.gammaerp.android.domain.plainAmount(it.amountCents) }.orEmpty())
+    }
+    var note by remember(editing) { mutableStateOf(editing?.note.orEmpty()) }
+    var discount by remember(editing) {
+        mutableStateOf(editing?.let { if (it.discountCents > 0) com.gammaerp.android.domain.plainAmount(it.discountCents) else "" }.orEmpty())
+    }
+    var charge by remember(editing) {
+        mutableStateOf(editing?.let { if (it.chargeCents > 0) com.gammaerp.android.domain.plainAmount(it.chargeCents) else "" }.orEmpty())
+    }
+    var createdAt by remember(editing) { mutableStateOf(editing?.createdAt ?: java.time.Instant.now().toString()) }
+    var accountId by remember(editing, wallets) {
+        mutableStateOf(
+            editing?.let { saved -> wallets.accounts.firstOrNull { it.name == saved.accountName }?.id }
+                ?: wallets.accounts.firstOrNull()?.id,
+        )
+    }
+    var channelId by remember(editing, wallets) {
+        mutableStateOf(
+            editing?.let { saved ->
+                val account = wallets.accounts.firstOrNull { it.name == saved.accountName }
+                wallets.channelsFor(account?.id).firstOrNull { it.name == saved.channelName }?.id
+            },
+        )
+    }
+    var proof by remember(editing) { mutableStateOf(editing?.proofPath.orEmpty()) }
     val amountCents = parseAmount(amount) ?: 0L
     val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, amountCents)
     val chargeCents = parseAmount(charge) ?: 0L
 
     FormSheet(
-        title = "New expense",
+        title = if (editing == null) "New expense" else "Edit ${editing.id}",
         onDismiss = onDismiss,
         primaryLabel = "Save expense",
         onPrimary = {
@@ -224,7 +303,7 @@ private fun ExpenseSheet(
         if (categories.isEmpty()) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "No expense categories yet. Add them in Settings before recording an expense.",
+                "No expense categories yet. Open Settings → Expense categories and add one first.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )

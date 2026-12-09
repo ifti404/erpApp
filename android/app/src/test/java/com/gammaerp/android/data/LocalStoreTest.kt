@@ -538,7 +538,7 @@ class LocalStoreTest {
 
         store.addDeliveryMethod("Paperfly")
         val added = store.deliveryMethods().first { it.name == "Paperfly" }
-        store.renameDeliveryMethod(added.id, "Paperfly Express")
+        store.updateDeliveryMethod(added.id, "Paperfly Express", added.group)
         assertTrue(store.deliveryMethods().any { it.name == "Paperfly Express" })
 
         store.deleteDeliveryMethod(added.id)
@@ -841,11 +841,15 @@ class LocalStoreTest {
             expenseCategories = listOf("Rent"),
             lockEnabled = true,
             orderPrefix = "GS",
-            selfPickupName = "Pickup",
+            pickupNames = listOf("Pickup"),
         )
         assertFalse(fresh.needsSetup())
         assertEquals("Gamma Store", fresh.profile()?.shopName)
-        assertEquals(listOf("Steadfast", "Pathao"), fresh.deliveryMethods().map { it.name })
+        assertEquals(listOf("Steadfast", "Pathao", "Pickup"), fresh.deliveryMethods().map { it.name })
+        assertEquals(
+            listOf(true, true, false),
+            fresh.deliveryMethods().map { it.isCourier },
+        )
         assertEquals(listOf("Rent"), fresh.expenseCategories())
         assertEquals("1", fresh.flag("setup_done"))
         assertEquals("GS", fresh.flag("order_prefix"))

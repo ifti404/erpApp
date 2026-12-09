@@ -20,7 +20,8 @@ data class ProductsUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val query: String = "",
-    val showInactive: Boolean = false,
+    /** ACTIVE, INACTIVE or ALL, so the list can show one status at a time. */
+    val statusFilter: String = "ACTIVE",
     val showLowOnly: Boolean = false,
     val editorOpen: Boolean = false,
     val editing: Product? = null,
@@ -37,7 +38,11 @@ data class ProductsUiState(
         get() {
             val term = query.trim()
             return products.filter { product ->
-                (showInactive || product.active) &&
+                when (statusFilter) {
+                    "INACTIVE" -> !product.active
+                    "ALL" -> true
+                    else -> product.active
+                } &&
                     (!showLowOnly || product.isLow) &&
                     (term.isBlank() ||
                         product.name.contains(term, true) ||
@@ -84,7 +89,7 @@ class ProductsViewModel @Inject constructor(
 
     fun onQueryChange(value: String) = _state.update { it.copy(query = value) }
 
-    fun toggleInactive() = _state.update { it.copy(showInactive = !it.showInactive) }
+    fun setStatusFilter(value: String) = _state.update { it.copy(statusFilter = value) }
 
     fun toggleLowOnly() = _state.update { it.copy(showLowOnly = !it.showLowOnly) }
 

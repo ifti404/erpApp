@@ -2,10 +2,11 @@ package com.gammaerp.android.ui.sync
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.gammaerp.android.data.ActivityEntry
 import com.gammaerp.android.data.Prefs
 import com.gammaerp.android.data.SyncSettings
+import com.gammaerp.android.data.sync.SyncConflict
 import com.gammaerp.android.data.sync.SyncEngine
+import com.gammaerp.android.data.sync.summary
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,8 +21,8 @@ data class SyncUiState(
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
-    /** Rows a sync kept here because this phone's edit was the newer one. */
-    val conflicts: List<ActivityEntry> = emptyList(),
+    /** Rows both phones changed, waiting for the owner to pick one. */
+    val conflicts: List<SyncConflict> = emptyList(),
 )
 
 @HiltViewModel
@@ -49,8 +50,17 @@ class SyncViewModel @Inject constructor(
 
     private fun refreshConflicts() {
         viewModelScope.launch {
-            val rows = runCatching { engine.recentConflicts(20) }.getOrDefault(emptyList())
+            val rows = runCatching { engine.conflicts(50) }.getOrDefault(emptyList())
             _state.update { it.copy(conflicts = rows) }
+        }
+    }
+
+    /** Applies the owner's choice, then keeps the list honest. */
+    fun resolveConflict(id: Long, useServer: Boolean) {
+        // Keeping this phone's version re-queues it, which schedules a sync by itself.
+        run(if (useServer) "The other phone's version was applied" else "This phone's version will be sent") {
+            engine.resolveConflict(id, useServer)
+            refreshConflicts()
         }
     }
 
@@ -75,10 +85,7 @@ class SyncViewModel @Inject constructor(
     fun syncNow() {
         run(null) {
             val outcome = engine.syncNow()
-            val sent = if (outcome.pushed == 1) "1 change sent" else "${outcome.pushed} changes sent"
-            val got = if (outcome.pulled == 0) "nothing new" else "${outcome.pulled} rows received"
-            val kept = if (outcome.skipped == 0) "" else ", ${outcome.skipped} kept on this phone"
-            _state.update { it.copy(notice = "$sent, $got$kept") }
+            _state.update { it.copy(notice = outcome.summary()) }
             refreshConflicts()
         }
     }

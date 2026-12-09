@@ -247,12 +247,22 @@ data class Sale(
     val trackingId: String = "",
     /** Saved name that means "the customer collects it", so it is never a courier order. */
     val selfPickupPartner: String = "Self Pickup",
+    /**
+     * The delivery method's group at the time of the sale (Courier, Pickup, Home
+     * delivery, …). Stored on the row so a renamed or deleted method cannot turn a
+     * pickup into a courier order later.
+     */
+    val deliveryGroup: String = "",
 ) {
     val isReversed: Boolean get() = reversedAt != null
     val profitCents: Long get() = totalCents - costCents
     val isCourierDelivery: Boolean
-        get() = deliveryMethod.isNotBlank() &&
-            !deliveryMethod.equals(selfPickupPartner, ignoreCase = true)
+        get() = when {
+            deliveryMethod.isBlank() -> false
+            deliveryGroup.isNotBlank() -> deliveryGroup.equals(COURIER_GROUP, ignoreCase = true)
+            // Rows from before groups existed: the saved pickup name was the only signal.
+            else -> !deliveryMethod.equals(selfPickupPartner, ignoreCase = true)
+        }
     val isInTransit: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.IN_TRANSIT
     val isOnHold: Boolean get() = !isReversed && deliveryStatus == DeliveryStatus.HOLD
     val displayName: String get() = customerName?.takeIf { it.isNotBlank() } ?: "Walk-in"
@@ -293,6 +303,15 @@ data class Sale(
             return (flow + hold + paid).distinct()
         }
 }
+
+/** One row from the global search: an order, customer, supplier or product. */
+/**
+ * The only group that waits for a courier payout. A delivery method's group is
+ * the single source of truth: there is no separate courier flag to disagree with.
+ */
+const val COURIER_GROUP = "Courier"
+
+val DELIVERY_GROUPS = listOf(COURIER_GROUP, "Pickup", "Home delivery", "Other")
 
 /** One row from the global search: an order, customer, supplier or product. */
 data class SearchHit(

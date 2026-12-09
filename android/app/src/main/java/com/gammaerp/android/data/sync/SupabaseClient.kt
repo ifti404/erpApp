@@ -46,6 +46,11 @@ class SupabaseClient(
     private val anonKey: String,
 ) {
 
+    private companion object {
+        /** The one bucket the setup SQL creates for product photos and payment proofs. */
+        const val BUCKET = "shop-files"
+    }
+
     /* ------------------------------------------------------------------ auth */
 
     fun signUp(email: String, password: String): SyncSession =
@@ -180,6 +185,43 @@ class SupabaseClient(
         return rows
     }
 
+    /* ----------------------------------------------------------------- files */
+
+    /**
+     * Photos and payment proofs share one private bucket. Objects are stored under
+     * the shop id, and the setup SQL limits each account to its own shop's folder.
+     */
+    fun uploadFile(session: SyncSession, shopId: String, name: String, bytes: ByteArray) {
+        sendRaw(
+            method = "POST",
+            path = "storage/v1/object/$BUCKET/${encode(shopId)}/${encode(name)}",
+            body = bytes,
+            bearer = session.accessToken,
+            headers = mapOf("x-upsert" to "true", "Content-Type" to guessType(name)),
+        )
+    }
+
+    /** Null when the other phone has never uploaded that file. */
+    fun downloadFile(session: SyncSession, shopId: String, name: String): ByteArray? = try {
+        sendRaw(
+            method = "GET",
+            path = "storage/v1/object/$BUCKET/${encode(shopId)}/${encode(name)}",
+            body = null,
+            bearer = session.accessToken,
+        )
+    } catch (missing: SyncException) {
+        // Storage answers 400 with "Object not found" on older projects, 404 on newer.
+        if (missing.status == 400 || missing.status == 404) null else throw missing
+    }
+
+    private fun guessType(name: String): String = when {
+        name.endsWith(".png", true) -> "image/png"
+        name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
+        name.endsWith(".webp", true) -> "image/webp"
+        name.endsWith(".pdf", true) -> "application/pdf"
+        else -> "application/octet-stream"
+    }
+
     /* ---------------------------------------------------------------- plumbing */
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
@@ -216,6 +258,46 @@ class SupabaseClient(
                 throw SyncException(explain(status, text, "$method ${path.substringBefore('?')}"), status)
             }
             return text
+        } catch (sync: SyncException) {
+            throw sync
+        } catch (caught: Exception) {
+            throw SyncException(reason(caught))
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Binary request used by uploads and downloads; no JSON in sight. */
+    private fun sendRaw(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        bearer: String?,
+        headers: Map<String, String> = emptyMap(),
+    ): ByteArray {
+        if (baseUrl.isBlank() || anonKey.isBlank()) {
+            throw SyncException("Add the server address and public key first.")
+        }
+        val connection = runCatching { URL("$baseUrl/$path").openConnection() as HttpURLConnection }
+            .getOrElse { throw SyncException("That server address is not valid.") }
+        try {
+            connection.requestMethod = method
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("apikey", anonKey)
+            connection.setRequestProperty("Authorization", "Bearer ${bearer ?: anonKey}")
+            headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(body.size)
+                connection.outputStream.use { it.write(body) }
+            }
+            val status = connection.responseCode
+            if (status in 200..299) {
+                return connection.inputStream?.use { it.readBytes() } ?: ByteArray(0)
+            }
+            val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            throw SyncException(explain(status, text, "$method ${path.substringBefore('?')}"), status)
         } catch (sync: SyncException) {
             throw sync
         } catch (caught: Exception) {

@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +60,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.runtime.rememberCoroutineScope
+import com.gammaerp.android.data.local.ShopFiles
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gammaerp.android.data.Movement
 import com.gammaerp.android.data.Product
@@ -121,15 +126,17 @@ fun ProductsScreen(
             }
             item(key = "filters") {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilterChip(
-                        selected = state.showInactive,
-                        onClick = viewModel::toggleInactive,
-                        label = { Text("Inactive") },
-                    )
+                    listOf("ACTIVE" to "Active", "INACTIVE" to "Inactive", "ALL" to "All").forEach { (value, label) ->
+                        FilterChip(
+                            selected = state.statusFilter == value,
+                            onClick = { viewModel.setStatusFilter(value) },
+                            label = { Text(label) },
+                        )
+                    }
                     FilterChip(
                         selected = state.showLowOnly,
                         onClick = viewModel::toggleLowOnly,
@@ -139,7 +146,7 @@ fun ProductsScreen(
                             )
                         },
                     )
-                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         quantityLabel(state.visible.size, "product"),
                         style = MaterialTheme.typography.labelMedium,
@@ -289,6 +296,7 @@ private fun ProductDetailSheet(
             KeyValueRow("Cost price", money(product.costCents))
             KeyValueRow("In stock", product.stock.toString(), emphasize = true)
             KeyValueRow("Low-stock alert at", product.lowStock.toString())
+            KeyValueRow("Status", if (product.active) "Active" else "Inactive", emphasize = true, valueColor = if (product.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
             KeyValueRow("Margin per unit", money(product.priceCents - product.costCents))
         }
         val images = product.imageUri.split(',').map { it.trim() }.filter { it.isNotBlank() }
@@ -384,10 +392,18 @@ private fun ProductEditor(
     var imageUris = remember(product) { mutableStateListOf<String>().apply { product?.imageUri?.split(',')?.map { it.trim() }?.filter { it.isNotBlank() }?.forEach { add(it) } } }
     val variants = remember(product) { mutableStateListOf<VariantDraft>().apply { product?.variants?.forEach { add(VariantDraft(it.label, it.sku, it.stock.toString(), it.attributes, it.id)) } } }
     val context = LocalContext.current
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            imageUris.add(uri.toString())
+    val scope = rememberCoroutineScope()
+    // The picture is copied into the shop folder right away: a content:// pointer
+    // only resolves on this phone and dies with the picker's permission.
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            uris.forEach { uri ->
+                val name = runCatching {
+                    withContext(Dispatchers.IO) { ShopFiles.importPhoto(context, uri) }
+                }.getOrNull() ?: return@forEach
+                if (imageUris.none { it == name }) imageUris.add(name)
+            }
         }
     }
 
@@ -426,7 +442,7 @@ private fun ProductEditor(
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            TextButton(onClick = { imagePicker.launch(arrayOf("image/*")) }) { Text(if (imageUris.isEmpty()) "Add product photos" else "Add more photos") }
+            TextButton(onClick = { imagePicker.launch("image/*") }) { Text(if (imageUris.isEmpty()) "Add product photos" else "Add more photos") }
         }
         OutlinedTextField(
             value = name,
@@ -527,16 +543,27 @@ private val thumbnailCache = object : LruCache<String, ImageBitmap>(24) {
     override fun sizeOf(key: String, value: ImageBitmap): Int = value.width * value.height * 4
 }
 
-private fun decodeThumbnail(context: Context, uri: String, maxPx: Int): ImageBitmap? = runCatching {
-    val parsed = Uri.parse(uri)
+/**
+ * A managed file name is read from the shop's own photo folder; a legacy
+ * `content://` value still resolves while the picker's permission lasts.
+ */
+private fun decodeThumbnail(context: Context, ref: String, maxPx: Int): ImageBitmap? = runCatching {
+    val managed = ShopFiles.isManaged(ref)
+    val uri = if (managed) null else Uri.parse(ref)
+    val open: () -> java.io.InputStream? = {
+        if (managed) {
+            ShopFiles.photo(context, ref).takeIf { it.isFile }?.inputStream()
+        } else {
+            uri?.let { context.contentResolver.openInputStream(it) }
+        }
+    }
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    open()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0) return null
     var sample = 1
     while (bounds.outWidth / (sample * 2) >= maxPx || bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
     val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    val bitmap = context.contentResolver.openInputStream(parsed)?.use {
-        BitmapFactory.decodeStream(it, null, options)
-    } ?: return null
+    val bitmap = open()?.use { BitmapFactory.decodeStream(it, null, options) } ?: return null
     bitmap.asImageBitmap()
 }.getOrNull()
 

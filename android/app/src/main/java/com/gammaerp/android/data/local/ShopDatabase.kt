@@ -25,6 +25,10 @@ import javax.inject.Singleton
  * Version 11 adds outside payments. Version 12 retires day closes from sync:
  * the screen is gone, so its triggers and queued rows are removed while the
  * table itself stays readable and backed up.
+ *
+ * Version 13 gives every delivery method a group (Courier, Pickup, Home delivery,
+ * Other) and snapshots the group onto each order. It also adds the local tables a
+ * sync needs: conflicts to choose between, and which files have been uploaded.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -40,6 +44,8 @@ class ShopDatabase @Inject constructor(
         db.execSQL(ACTIVITY_LOG)
         db.execSQL(DAY_CLOSES)
         db.execSQL(OTHER_PAYMENTS_TABLE)
+        db.execSQL(SYNC_CONFLICTS)
+        db.execSQL(SYNC_UPLOADS)
         createSyncObjects(db)
     }
 
@@ -122,6 +128,37 @@ class ShopDatabase @Inject constructor(
             }
             runCatching { db.execSQL("DELETE FROM sync_outbox WHERE table_name = 'day_closes'") }
         }
+        if (oldVersion < 13) {
+            COLUMNS_V13.forEach { (table, columns) ->
+                columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
+            }
+            db.execSQL(SYNC_CONFLICTS)
+            db.execSQL(SYNC_UPLOADS)
+            // The row above is a courier unless it is the saved pickup name: that is
+            // the only meaning an older shop ever gave its delivery methods.
+            // A hand-made or very old file may not have a settings table yet.
+            val pickup = runCatching {
+                db.rawQuery(
+                    "SELECT value FROM settings WHERE key = 'self_pickup_partner'",
+                    null,
+                ).use { if (it.moveToFirst()) it.getString(0).orEmpty().ifBlank { "Self Pickup" } else "Self Pickup" }
+            }.getOrDefault("Self Pickup")
+            // A hand-made file may be missing either table, so neither backfill may
+            // stop the upgrade; the column defaults keep those shops working.
+            runCatching {
+                db.execSQL(
+                    "UPDATE delivery_methods SET group_name = 'Pickup' WHERE name = ? COLLATE NOCASE",
+                    arrayOf<Any?>(pickup),
+                )
+            }
+            runCatching {
+                db.execSQL(
+                    "UPDATE sales SET delivery_group = COALESCE(" +
+                        "(SELECT dm.group_name FROM delivery_methods dm WHERE dm.name = sales.delivery_method COLLATE NOCASE), " +
+                        "CASE WHEN sales.delivery_method = '' THEN '' ELSE 'Courier' END)",
+                )
+            }
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -131,7 +168,7 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 12
+        const val VERSION = 13
 
         /**
          * Everything the two phones share. Each entry is a table and the column
@@ -173,6 +210,9 @@ class ShopDatabase @Inject constructor(
             "setup_done",
             "order_seq",
         )
+
+        /** Kept on this phone only: which number this phone is, and where it mints ids. */
+        const val DEVICE_INDEX_KEY = "device_index"
 
         private const val SYNC_OUTBOX =
             """CREATE TABLE IF NOT EXISTS sync_outbox (
@@ -271,6 +311,34 @@ class ShopDatabase @Inject constructor(
             "purchases" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
             "expenses" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
         )
+
+        /** Version 13: a group on each delivery method, snapshotted onto each order. */
+        private val COLUMNS_V13 = listOf(
+            "delivery_methods" to listOf("group_name TEXT NOT NULL DEFAULT 'Courier'"),
+            "sales" to listOf("delivery_group TEXT NOT NULL DEFAULT ''"),
+        )
+
+        /**
+         * Local only, never uploaded: the conflicts waiting for the owner to pick a
+         * winner, and which photos and proofs this phone has already uploaded.
+         */
+        private const val SYNC_CONFLICTS =
+            """CREATE TABLE IF NOT EXISTS sync_conflicts (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 table_name TEXT NOT NULL,
+                 row_id TEXT NOT NULL,
+                 local_at TEXT NOT NULL DEFAULT '',
+                 remote_at TEXT NOT NULL DEFAULT '',
+                 remote_deleted INTEGER NOT NULL DEFAULT 0,
+                 remote_data TEXT NOT NULL DEFAULT '',
+                 created_at TEXT NOT NULL
+               )"""
+
+        private const val SYNC_UPLOADS =
+            """CREATE TABLE IF NOT EXISTS sync_files (
+                 name TEXT PRIMARY KEY,
+                 uploaded_at TEXT NOT NULL
+               )"""
 
         /** Version 8: a separate sale charge and the courier payout reference. */
         private val COLUMNS_V8 = listOf(
@@ -414,7 +482,8 @@ class ShopDatabase @Inject constructor(
             """CREATE TABLE IF NOT EXISTS delivery_methods (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  name TEXT NOT NULL,
-                 position INTEGER NOT NULL DEFAULT 0
+                 position INTEGER NOT NULL DEFAULT 0,
+                 group_name TEXT NOT NULL DEFAULT 'Courier'
                )""",
             "CREATE INDEX IF NOT EXISTS idx_channels_account ON channels (account_id)",
             "CREATE INDEX IF NOT EXISTS idx_transfers_created ON transfers (created_at)",
@@ -493,6 +562,7 @@ class ShopDatabase @Inject constructor(
                  tracking_id TEXT NOT NULL DEFAULT '',
                  payout_id TEXT
                  ,delivery_status TEXT NOT NULL DEFAULT 'PENDING'
+                 ,delivery_group TEXT NOT NULL DEFAULT ''
                )""",
             """CREATE TABLE IF NOT EXISTS sale_items (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,

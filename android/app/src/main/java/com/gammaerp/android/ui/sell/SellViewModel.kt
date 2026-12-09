@@ -7,6 +7,7 @@ import com.gammaerp.android.data.NewParty
 import com.gammaerp.android.data.Product
 import com.gammaerp.android.data.ProductVariant
 import com.gammaerp.android.data.WalletData
+import com.gammaerp.android.data.local.DeliveryMethod
 import com.gammaerp.android.data.local.LocalStore
 import com.gammaerp.android.data.local.MoneyFlow
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -46,7 +47,8 @@ data class SellUiState(
     val searchingPhone: Boolean = false,
     val selectedCustomer: Customer? = null,
     val wallets: WalletData = WalletData(),
-    val deliveryMethods: List<String> = emptyList(),
+    /** Every saved method, courier or not, with its group so the picker can label it. */
+    val deliveryMethods: List<DeliveryMethod> = emptyList(),
     val accountId: Int? = null,
     val channelId: Int? = null,
 ) {
@@ -108,7 +110,7 @@ class SellViewModel @Inject constructor(
                     val wallets = async { api.wallets() }
                     val methods = async { api.deliveryMethods() }
                     val walletData = wallets.await()
-                    val methodList = methods.await().map { it.name }
+                    val methodList = methods.await()
                     _state.update { state ->
                         state.copy(
                             wallets = walletData,
@@ -218,14 +220,24 @@ class SellViewModel @Inject constructor(
             _state.update { it.copy(formError = "Add at least one product.") }
             return
         }
-        val account = current.wallets.account(current.accountId)
-        if (current.wallets.accounts.isNotEmpty() && account == null) {
+        val method = current.deliveryMethods.firstOrNull {
+            it.name.equals(deliveryMethod.trim(), ignoreCase = true)
+        }
+        val courier = method?.isCourier ?: true
+        // A courier order's cash arrives with the payout, not at the counter. A
+        // pickup or home delivery paid right now must say which account it hit.
+        val total = current.subtotalCents - discountCents + deliveryChargeCents
+        val collectedNow = advanceCents > 0 || advanceCents + codCents >= total
+        val needsAccount = if (courier) advanceCents > 0 else collectedNow
+        val account = current.wallets.account(current.accountId).takeIf { needsAccount }
+        if (needsAccount && current.wallets.accounts.isNotEmpty() && account == null) {
             _state.update { it.copy(formError = "Choose the account the money goes into.") }
             return
         }
         val channel = current.wallets.channelsFor(current.accountId)
             .firstOrNull { it.id == current.channelId }
-        if (current.wallets.channelsFor(current.accountId).isNotEmpty() && channel == null) {
+            .takeIf { needsAccount }
+        if (needsAccount && current.wallets.channelsFor(current.accountId).isNotEmpty() && channel == null) {
             _state.update { it.copy(formError = "Choose the channel used for this payment.") }
             return
         }

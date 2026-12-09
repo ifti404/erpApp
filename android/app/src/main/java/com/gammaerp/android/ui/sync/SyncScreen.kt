@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,8 +38,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.gammaerp.android.domain.formatDateTime
-import com.gammaerp.android.domain.money
 import com.gammaerp.android.ui.components.InlineWarning
 import com.gammaerp.android.ui.components.ScreenScaffold
 import com.gammaerp.android.ui.components.SectionCard
@@ -152,22 +151,43 @@ fun SyncScreen(
                     )
                 }
 
-                // What did not come through, and why: the newest edit wins, and
-                // the loser is listed here instead of disappearing quietly.
+                // Both phones changed the same row: nothing is thrown away until
+                // the owner says which version the shop should keep.
                 if (state.conflicts.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
-                    SectionCard(title = "Kept on this phone") {
+                    SectionCard(title = "Needs your decision (${state.conflicts.size})") {
                         Text(
-                            "These edits were newer here, so the other phone's older change was not applied.",
+                            "Both phones changed the same record. Pick the version the shop should keep; " +
+                                "the other phone receives the choice on the next sync.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        state.conflicts.take(6).forEach { entry ->
-                            Text(
-                                "${entry.entity.replace('_', ' ')} · ${entry.entityId} · ${formatDateTime(entry.createdAt)}",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        Spacer(Modifier.height(8.dp))
+                        state.conflicts.take(10).forEach { conflict ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Text(
+                                    conflict.table.replace('_', ' ').replaceFirstChar { it.uppercase() } +
+                                        " · ${conflict.rowId}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                Text(
+                                    "This phone: ${conflict.localAt.replace('T', ' ').take(19)}" +
+                                        " · other phone: ${conflict.remoteAt.replace('T', ' ').take(19)}" +
+                                        if (conflict.remoteDeleted) " (deleted there)" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.resolveConflict(conflict.id, useServer = false) },
+                                        enabled = !state.busy,
+                                    ) { Text("Keep this phone") }
+                                    OutlinedButton(
+                                        onClick = { viewModel.resolveConflict(conflict.id, useServer = true) },
+                                        enabled = !state.busy,
+                                    ) { Text("Use the other phone") }
+                                }
+                            }
                         }
                     }
                 }
@@ -305,8 +325,16 @@ fun SyncScreen(
 
             SectionCard(title = "What syncs") {
                 Text(
-                    "Products and stock, customers, suppliers, orders, payments, purchases, expenses, " +
-                        "other payments, courier payouts, accounts, transfers and the shop details.",
+                    "Products and stock, product photos, customers, suppliers, orders, payments, purchases " +
+                        "and their payment proofs, expenses, other payments, courier payouts, accounts, " +
+                        "transfers, delivery methods and the shop details.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Photos and proofs are compressed here first, then uploaded. The other phone downloads " +
+                        "them on its next sync.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -319,8 +347,8 @@ fun SyncScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Two phones offline both create rows, so each phone owns its own block of record numbers. " +
-                        "Orders from the second phone start higher (ORD-1000001) instead of repeating ORD-000001.",
+                    "Orders share one shop-wide number, so the second phone continues the same series " +
+                        "instead of starting over.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -328,7 +356,8 @@ fun SyncScreen(
 
             Spacer(Modifier.height(8.dp))
             Text(
-                "Nothing is sent until you sign in and press Sync now.",
+                "Once signed in, this phone syncs by itself a few seconds after every change. " +
+                    "The button above is for a manual pass.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.CenterHorizontally),

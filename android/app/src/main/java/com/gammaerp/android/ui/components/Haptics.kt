@@ -2,9 +2,14 @@ package com.gammaerp.android.ui.components
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
 
 /**
  * Subtle tap feedback, gated by the user's setting.
@@ -29,5 +34,38 @@ fun hapticTap(context: Context, enabled: Boolean = true) {
             VibrationEffect.createOneShot(22, VibrationEffect.DEFAULT_AMPLITUDE)
         }
         vibrator.vibrate(effect)
+    }
+}
+
+/**
+ * One buzz for every tap anywhere in the app, so no button has to remember to
+ * ask for it. A drag or a scroll is not a tap: it must move less than a thumb
+ * wobble and lift quickly.
+ */
+fun Modifier.hapticOnEveryTap(context: Context, enabled: Boolean = true): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(enabled) {
+        val slop = 24.dp.toPx()
+        awaitPointerEventScope {
+            while (true) {
+                val down = awaitPointerEvent(PointerEventPass.Initial)
+                val start = down.changes.firstOrNull { it.pressed } ?: continue
+                val id = start.id
+                val startedAt = SystemClock.uptimeMillis()
+                var moved = 0f
+                var released = false
+                while (!released) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == id } ?: break
+                    if (change.pressed) {
+                        moved += (change.position - change.previousPosition).getDistance()
+                    } else {
+                        released = true
+                    }
+                }
+                val quick = SystemClock.uptimeMillis() - startedAt < 700
+                if (released && quick && moved < slop) hapticTap(context, true)
+            }
+        }
     }
 }

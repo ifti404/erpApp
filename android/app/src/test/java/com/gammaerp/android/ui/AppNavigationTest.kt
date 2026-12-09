@@ -1,41 +1,58 @@
 package com.gammaerp.android.ui
 
-import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.gammaerp.android.ui.navigation.appDestinations
+import com.gammaerp.android.ui.navigation.bottomBarDestinations
+import com.gammaerp.android.ui.navigation.moreDestinations
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.annotation.Config
 
 /**
- * The bottom bar holds four tabs and the More sheet holds the rest. These names
- * moved twice in two releases, so they are pinned here.
+ * The owner picks the bottom bar, so these tests pin the default choice and the
+ * rule that every other screen stays reachable from More.
  */
-@RunWith(AndroidJUnit4::class)
-@Config(sdk = [34])
 class AppNavigationTest {
 
-    private val labels = extraDestinations.map { it.label }
-
     @Test
-    fun moreSheetLeadsWithTheFourMoneySections() {
-        val firstFour = labels.take(4)
-        assertTrue(firstFour.containsAll(listOf("Purchases", "Expenses", "Courier payouts", "Transfers")))
+    fun defaultBarHoldsTheFourMainTabs() {
+        val bar = bottomBarDestinations(emptyList()).map { it.label }
+        assertEquals(listOf("Dashboard", "Sales", "Products", "Ledger"), bar)
     }
 
     @Test
-    fun removedScreensAreGoneFromTheMenu() {
-        assertFalse("Day close was removed in 1.8.2", labels.contains("Day close"))
-        assertFalse(
-            "Import & export lives in Settings only",
-            labels.any { it.contains("Import", ignoreCase = true) },
-        )
+    fun chosenKeysDriveTheBarInCatalogOrder() {
+        val bar = bottomBarDestinations(listOf("expenses", "ledger")).map { it.label }
+        assertEquals(listOf("Ledger", "Expenses"), bar)
     }
 
     @Test
-    fun everythingElseStaysReachable() {
-        listOf("Customers & suppliers", "Other payments", "Settings", "Activity log").forEach { label ->
-            assertTrue("$label must stay reachable from More", labels.contains(label))
+    fun unknownKeysAreIgnored() {
+        val bar = bottomBarDestinations(listOf("ledger", "gone")).map { it.label }
+        assertEquals(listOf("Ledger"), bar)
+    }
+
+    @Test
+    fun everyOtherScreenStaysUnderMore() {
+        val more = moreDestinations(emptyList()).map { it.label }
+        listOf(
+            "Purchases",
+            "Expenses",
+            "Customers & suppliers",
+            "Courier payouts",
+            "Activity log",
+            "Settings",
+        ).forEach { label ->
+            assertTrue("$label must stay reachable from More", more.contains(label))
         }
+        assertFalse(more.contains("Dashboard"))
+    }
+
+    @Test
+    fun moneyAndTransferScreensLiveInTheLedger() {
+        val labels = appDestinations.map { it.label }
+        assertFalse("Money in and out now live in the Ledger", labels.contains("Other payments"))
+        assertFalse("Transfers now live in the Ledger", labels.contains("Transfers"))
+        assertTrue(labels.contains("Ledger"))
     }
 }

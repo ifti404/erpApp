@@ -45,6 +45,18 @@ object ProofFiles {
         return name
     }
 
+    /** Reads a proof for upload to the shop's shared files. */
+    fun bytes(context: Context, name: String): ByteArray? {
+        val source = file(context, name)
+        return if (source.isFile) runCatching { source.readBytes() }.getOrNull() else null
+    }
+
+    /** Writes a proof that arrived from the other phone. */
+    fun writeBytes(context: Context, name: String, bytes: ByteArray) {
+        if (name.isBlank() || name.contains('/') || name.contains(':')) return
+        file(context, name).outputStream().use { it.write(bytes) }
+    }
+
     fun delete(context: Context, name: String) {
         if (name.isBlank()) return
         runCatching { file(context, name).delete() }

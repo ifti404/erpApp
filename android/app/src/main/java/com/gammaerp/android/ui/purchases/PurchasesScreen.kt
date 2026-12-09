@@ -1,6 +1,7 @@
 package com.gammaerp.android.ui.purchases
 
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,7 @@ import com.gammaerp.android.ui.components.LoadingState
 import com.gammaerp.android.ui.components.ScreenScaffold
 import com.gammaerp.android.ui.components.SectionCard
 import com.gammaerp.android.ui.components.StatGrid
+import com.gammaerp.android.ui.components.pressScale
 import com.gammaerp.android.ui.components.StatItem
 import com.gammaerp.android.ui.components.StatusChip
 import com.gammaerp.android.ui.components.TransactionDateTimeField
@@ -141,7 +143,7 @@ fun PurchasesScreen(
                 }
             }
             items(state.page.purchases, key = { it.id }) { purchase ->
-                PurchaseCard(purchase)
+                PurchaseCard(purchase, onClick = { viewModel.openDetail(purchase) })
             }
         }
     }
@@ -168,6 +170,25 @@ fun PurchasesScreen(
         )
     }
 
+    state.detail?.let { purchase ->
+        PurchaseDetailSheet(
+            purchase = purchase,
+            onEdit = { viewModel.openEdit(purchase) },
+            onDismiss = viewModel::closeDetail,
+        )
+    }
+
+    state.editing?.let { purchase ->
+        PurchaseEditSheet(
+            purchase = purchase,
+            wallets = state.wallets,
+            busy = state.busy,
+            formError = state.formError,
+            onDismiss = viewModel::closeEdit,
+            onSave = viewModel::update,
+        )
+    }
+
     state.payTarget?.let { supplier ->
         PartyPaymentSheet(
             title = "Pay ${supplier.name}",
@@ -182,12 +203,12 @@ fun PurchasesScreen(
 }
 
 @Composable
-private fun PurchaseCard(purchase: Purchase) {
+private fun PurchaseCard(purchase: Purchase, onClick: () -> Unit) {
     val context = LocalContext.current
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).pressScale(),
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -479,6 +500,182 @@ private fun PurchaseSheet(
         KeyValueRow("Paid now", money(paidCents))
         if (due > 0) {
             KeyValueRow("Owed to supplier", money(due), emphasize = true, valueColor = MaterialTheme.colorScheme.error)
+        }
+        if (formError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(formError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun PurchaseDetailSheet(
+    purchase: Purchase,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val subtotal = purchase.items.sumOf { it.lineTotalCents }
+    FormSheet(
+        title = "Purchase ${purchase.id}",
+        onDismiss = onDismiss,
+        primaryLabel = "Edit purchase",
+        onPrimary = onEdit,
+    ) {
+        Text(formatDateTime(purchase.createdAt), style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider()
+        Spacer(Modifier.height(10.dp))
+        KeyValueRow("Supplier", purchase.supplierName.ifBlank { "None" })
+        Spacer(Modifier.height(4.dp))
+        Text("Items", style = MaterialTheme.typography.titleSmall)
+        purchase.items.forEach { item ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "${item.qty} × ${money(item.unitCostCents)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(money(item.lineTotalCents), style = MaterialTheme.typography.bodyMedium)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        }
+        Spacer(Modifier.height(8.dp))
+        KeyValueRow("Items", money(subtotal))
+        if (purchase.discountCents > 0) KeyValueRow("Discount", "− ${money(purchase.discountCents)}")
+        if (purchase.chargeCents > 0) KeyValueRow("Extra charge", "+ ${money(purchase.chargeCents)}")
+        KeyValueRow("Total", money(purchase.totalCents), emphasize = true)
+        KeyValueRow("Paid", money(purchase.paidCents))
+        if (purchase.dueCents > 0) {
+            KeyValueRow("Owed to supplier", money(purchase.dueCents), emphasize = true, valueColor = MaterialTheme.colorScheme.error)
+        }
+        KeyValueRow("Paid from", purchase.accountName.ifBlank { "Not selected" })
+        if (purchase.channelName.isNotBlank()) KeyValueRow("Channel", purchase.channelName)
+        if (purchase.note.isNotBlank()) KeyValueRow("Note", purchase.note)
+        if (purchase.proofPath.isNotBlank()) {
+            TextButton(onClick = {
+                if (!ProofFiles.open(context, purchase.proofPath)) {
+                    Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("View payment proof") }
+        }
+    }
+}
+
+/**
+ * Corrects what was paid, the note and the date. The item lines stay fixed
+ * because the stock already moved with them; use a stock adjustment instead.
+ */
+@Composable
+private fun PurchaseEditSheet(
+    purchase: Purchase,
+    wallets: WalletData,
+    busy: Boolean,
+    formError: String?,
+    onDismiss: () -> Unit,
+    onSave: (Long, String, Long, Long, Int?, Int?, String, String) -> Unit,
+) {
+    var paid by remember(purchase) {
+        mutableStateOf(if (purchase.paidCents > 0) plainAmount(purchase.paidCents) else "")
+    }
+    var note by remember(purchase) { mutableStateOf(purchase.note) }
+    var discount by remember(purchase) {
+        mutableStateOf(if (purchase.discountCents > 0) plainAmount(purchase.discountCents) else "")
+    }
+    var charge by remember(purchase) {
+        mutableStateOf(if (purchase.chargeCents > 0) plainAmount(purchase.chargeCents) else "")
+    }
+    var createdAt by remember(purchase) { mutableStateOf(purchase.createdAt) }
+    var accountId by remember(purchase, wallets) {
+        mutableStateOf(wallets.accounts.firstOrNull { it.name == purchase.accountName }?.id)
+    }
+    var channelId by remember(purchase, wallets) {
+        mutableStateOf(
+            wallets.channelsFor(wallets.accounts.firstOrNull { it.name == purchase.accountName }?.id)
+                .firstOrNull { it.name == purchase.channelName }?.id,
+        )
+    }
+    var proof by remember(purchase) { mutableStateOf(purchase.proofPath) }
+
+    val subtotal = purchase.items.sumOf { it.lineTotalCents }
+    val discountCents = (parseAmount(discount) ?: 0L).coerceIn(0L, subtotal)
+    val chargeCents = parseAmount(charge) ?: 0L
+    val total = subtotal - discountCents + chargeCents
+    val paidCents = (parseAmount(paid) ?: 0L).coerceIn(0L, total)
+
+    FormSheet(
+        title = "Edit ${purchase.id}",
+        onDismiss = onDismiss,
+        primaryLabel = "Save purchase",
+        onPrimary = {
+            onSave(paidCents, note.trim(), discountCents, chargeCents, accountId, channelId, createdAt, proof)
+        },
+        primaryEnabled = !busy,
+        busy = busy,
+    ) {
+        Text(
+            "Items stay as recorded. Change stock with a stock adjustment on the product.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        TransactionDateTimeField(createdAt, onChange = { createdAt = it })
+        Spacer(Modifier.height(12.dp))
+        AmountField(
+            label = "Paid now",
+            value = paid,
+            onValueChange = { paid = it },
+            hint = "How much of this purchase was paid.",
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            AmountField(
+                label = "Discount",
+                value = discount,
+                onValueChange = { discount = it },
+                modifier = Modifier.weight(1f),
+            )
+            AmountField(
+                label = "Extra charge",
+                value = charge,
+                onValueChange = { charge = it },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        AccountChannelFields(
+            wallets = wallets,
+            accountId = accountId,
+            channelId = channelId,
+            onAccount = {
+                accountId = it
+                channelId = null
+            },
+            onChannel = { channelId = it },
+            accountLabel = "Paid from",
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text("Note") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        ProofField(value = proof, onPicked = { proof = it }, onCleared = { proof = "" })
+        Spacer(Modifier.height(12.dp))
+        KeyValueRow("Items", money(subtotal))
+        KeyValueRow("Total", money(total), emphasize = true)
+        KeyValueRow("Paid", money(paidCents))
+        if (total - paidCents > 0) {
+            KeyValueRow("Owed to supplier", money(total - paidCents), valueColor = MaterialTheme.colorScheme.error)
         }
         if (formError != null) {
             Spacer(Modifier.height(8.dp))

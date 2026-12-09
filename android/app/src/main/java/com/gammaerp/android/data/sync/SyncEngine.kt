@@ -7,7 +7,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.provider.Settings
 import com.gammaerp.android.data.Prefs
 import com.gammaerp.android.data.local.LocalStore
+import com.gammaerp.android.data.local.ProofFiles
 import com.gammaerp.android.data.local.ShopDatabase
+import com.gammaerp.android.data.local.ShopFiles
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -23,8 +25,28 @@ data class SyncOutcome(
     val pushed: Int = 0,
     val pulled: Int = 0,
     val skipped: Int = 0,
-    val at: String = "",
 )
+
+/**
+ * A row both phones changed. Nothing is decided by the app: the owner picks which
+ * version to keep, and the other phone receives that decision on the next sync.
+ */
+data class SyncConflict(
+    val id: Long,
+    val table: String,
+    val rowId: String,
+    val localAt: String,
+    val remoteAt: String,
+    val remoteDeleted: Boolean,
+)
+
+/** "3 changes sent, 2 rows received" — shared by the header toast and the sync screen. */
+fun SyncOutcome.summary(): String {
+    val sent = if (pushed == 1) "1 change sent" else "$pushed changes sent"
+    val got = if (pulled == 0) "nothing new" else "$pulled rows received"
+    val review = if (skipped == 0) "" else ", $skipped to review"
+    return "$sent, $got$review"
+}
 
 /**
  * Pushes this phone's changes to the shared shop and pulls everyone else's.
@@ -34,7 +56,8 @@ data class SyncOutcome(
  * triggers fill, and come back as whole JSON rows.
  *
  * Two rules keep the numbers honest when both phones are offline:
- *  - newest edit wins per row, and the loser is written to the activity log;
+ *  - a row both phones changed is kept as a conflict until the owner picks a
+ *    version, so no edit disappears;
  *  - inventory is never overwritten: a product keeps this phone's stock and each
  *    stock movement is added to it exactly once.
  */
@@ -91,6 +114,7 @@ class SyncEngine @Inject constructor(
         prefs.setSyncShop(shopId, index, owner = true)
         prefs.setSyncCursor("", "")
         store.transaction { db -> raiseIdFloor(db, index) }
+        rememberDevice(index)
         shopId
     }
 
@@ -107,6 +131,7 @@ class SyncEngine @Inject constructor(
         prefs.setSyncShop(clean, index, owner = false)
         prefs.setSyncCursor("", "")
         store.transaction { db -> raiseIdFloor(db, index) }
+        rememberDevice(index)
     }
 
     suspend fun signOut() {
@@ -114,9 +139,6 @@ class SyncEngine @Inject constructor(
     }
 
     suspend fun pendingCount(): Int = store.query { db -> count(db, "sync_outbox") }
-
-    /** Rows a sync kept on this phone because this phone's edit was newer. */
-    suspend fun recentConflicts(limit: Int = 20) = store.activity(limit = limit, action = "sync.skipped")
 
     suspend fun syncNow(): SyncOutcome = withContext(Dispatchers.IO) {
         val settings = prefs.syncSnapshot()
@@ -128,6 +150,7 @@ class SyncEngine @Inject constructor(
         // phone was linked (outside payments, for one) must never stay shared with
         // the other phone, or both would mint the same OIN-01 and overwrite it.
         if (settings.deviceIndex > 0) store.transaction { db -> raiseIdFloor(db, settings.deviceIndex) }
+        rememberDevice(settings.deviceIndex)
 
         // The phone that made the shop uploads everything it already had, once.
         if (settings.isOwner && settings.cursor.isBlank()) seedOutbox()
@@ -160,7 +183,97 @@ class SyncEngine @Inject constructor(
 
         val at = nowIso()
         prefs.setSyncCursor(cursor, at)
-        SyncOutcome(pushed = pushed, pulled = pulled, skipped = skipped, at = at)
+        // Photos and proofs are the one thing rows cannot carry: send this phone's
+        // files, then fetch the ones the other phone has and this one is missing.
+        runCatching { syncFiles(client, session, settings.shopId) }
+        SyncOutcome(pushed = pushed, pulled = pulled, skipped = skipped)
+    }
+
+    /* --------------------------------------------------------------- files */
+
+    private data class FileRef(val name: String, val proof: Boolean)
+
+    /**
+     * Files are copied under the shop id in the bucket, and this phone remembers
+     * what it sent so a second sync does not upload the same picture again.
+     */
+    private suspend fun syncFiles(client: SupabaseClient, session: SyncSession, shopId: String) {
+        val refs = store.query { db -> fileRefs(db) }
+        if (refs.isEmpty()) return
+        val uploaded = store.query { db ->
+            db.rawQuery("SELECT name FROM sync_files", null).use { cursor ->
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+            }
+        }
+        val sent = refs.filter { it.name !in uploaded }.take(FILES_PER_SYNC).mapNotNull { ref ->
+            val bytes = ref.bytes()?.takeIf { it.size <= MAX_FILE_BYTES } ?: return@mapNotNull null
+            client.uploadFile(session, shopId, ref.name, bytes)
+            ref.name
+        }
+        if (sent.isNotEmpty()) {
+            // One write per pass: writing per file would queue a sync for each one.
+            store.transaction { db ->
+                val at = nowIso()
+                sent.forEach { name ->
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO sync_files (name, uploaded_at) VALUES (?, ?)",
+                        arrayOf(name, at),
+                    )
+                }
+            }
+        }
+
+        refs.filter { !it.exists() }.take(FILES_PER_SYNC).forEach { ref ->
+            val bytes = runCatching { client.downloadFile(session, shopId, ref.name) }.getOrNull()
+                ?: return@forEach
+            if (bytes.isEmpty() || bytes.size > MAX_FILE_BYTES) return@forEach
+            ref.write(bytes)
+        }
+    }
+
+    private fun FileRef.exists(): Boolean =
+        if (proof) ProofFiles.exists(context, name) else ShopFiles.exists(context, name)
+
+    private fun FileRef.bytes(): ByteArray? =
+        if (proof) ProofFiles.bytes(context, name) else ShopFiles.readBytes(context, name)
+
+    private fun FileRef.write(bytes: ByteArray) {
+        if (proof) ProofFiles.writeBytes(context, name, bytes) else ShopFiles.writeBytes(context, name, bytes)
+    }
+
+    private fun fileRefs(db: SQLiteDatabase): List<FileRef> {
+        val refs = linkedSetOf<FileRef>()
+        db.rawQuery("SELECT image_uri FROM products", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                ShopFiles.managedNames(cursor.getString(0).orEmpty()).forEach { refs += FileRef(it, false) }
+            }
+        }
+        listOf("purchases", "expenses").forEach { table ->
+            db.rawQuery("SELECT proof_path FROM $table WHERE proof_path <> ''", null).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(0).orEmpty().trim()
+                    if (name.isNotBlank()) refs += FileRef(name, true)
+                }
+            }
+        }
+        return refs.toList()
+    }
+
+    private suspend fun rememberDevice(index: Int) {
+        if (index <= 0) return
+        val current = store.query { db ->
+            db.rawQuery(
+                "SELECT value FROM settings WHERE key = ?",
+                arrayOf(ShopDatabase.DEVICE_INDEX_KEY),
+            ).use { if (it.moveToFirst()) it.getString(0) else null }
+        }
+        if (current?.toIntOrNull() == index) return
+        store.transaction { db ->
+            db.execSQL(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                arrayOf(ShopDatabase.DEVICE_INDEX_KEY, index.toString()),
+            )
+        }
     }
 
     /* ---------------------------------------------------------------- session */
@@ -277,7 +390,7 @@ class SyncEngine @Inject constructor(
                 val pk = primaryKeys[row.table] ?: return@forEach
                 val pending = pendingChange(db, row.table, row.rowId)
                 if (pending != null && pending > row.updatedAt) {
-                    logConflict(db, row)
+                    noteConflict(db, row, pending)
                     skipped += 1
                     return@forEach
                 }
@@ -376,18 +489,108 @@ class SyncEngine @Inject constructor(
             arrayOf(table, rowId),
         ).use { if (it.moveToFirst()) it.getString(0) else null }
 
-    private fun logConflict(db: SQLiteDatabase, row: RemoteRow) {
+    /** Keeps both versions so the owner decides, instead of one silently winning. */
+    private fun noteConflict(db: SQLiteDatabase, row: RemoteRow, pendingAt: String) {
         db.execSQL(
-            "INSERT INTO activity_log (created_at, action, entity, entity_id, detail) VALUES (?, ?, ?, ?, ?)",
+            "DELETE FROM sync_conflicts WHERE table_name = ? AND row_id = ?",
+            arrayOf(row.table, row.rowId),
+        )
+        db.execSQL(
+            "INSERT INTO sync_conflicts " +
+                "(table_name, row_id, local_at, remote_at, remote_deleted, remote_data, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
             arrayOf(
-                nowIso(),
-                "sync.skipped",
                 row.table,
                 row.rowId,
-                "Kept this phone's newer edit of ${row.table.replace('_', ' ')}.",
+                pendingAt,
+                row.updatedAt,
+                if (row.deleted) 1 else 0,
+                row.data?.toString().orEmpty(),
+                nowIso(),
             ),
         )
     }
+
+    /* ------------------------------------------------------------ conflicts */
+
+    suspend fun conflicts(limit: Int = 50): List<SyncConflict> = store.query { db ->
+        db.rawQuery(
+            "SELECT id, table_name, row_id, local_at, remote_at, remote_deleted " +
+                "FROM sync_conflicts ORDER BY created_at DESC, id DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { cursor ->
+            val list = ArrayList<SyncConflict>(cursor.count.coerceAtLeast(0))
+            while (cursor.moveToNext()) {
+                list += SyncConflict(
+                    id = cursor.getLong(0),
+                    table = cursor.getString(1),
+                    rowId = cursor.getString(2),
+                    localAt = cursor.getString(3).orEmpty(),
+                    remoteAt = cursor.getString(4).orEmpty(),
+                    remoteDeleted = cursor.getInt(5) != 0,
+                )
+            }
+            list
+        }
+    }
+
+    /**
+     * Applies the owner's choice for one row and forgets the conflict. Choosing the
+     * server side overwrites this phone now; choosing this phone re-queues its edit
+     * so the next sync overwrites the server.
+     */
+    suspend fun resolveConflict(id: Long, useServer: Boolean) = withContext(Dispatchers.IO) {
+        store.transaction { db ->
+            val conflict = db.rawQuery(
+                "SELECT table_name, row_id, remote_at, remote_deleted, remote_data FROM sync_conflicts WHERE id = ?",
+                arrayOf(id.toString()),
+            ).use { cursor ->
+                if (!cursor.moveToFirst()) null else ConflictRow(
+                    table = cursor.getString(0),
+                    rowId = cursor.getString(1),
+                    remoteAt = cursor.getString(2).orEmpty(),
+                    deleted = cursor.getInt(3) != 0,
+                    remoteData = cursor.getString(4).orEmpty(),
+                )
+            } ?: throw SyncException("That conflict is already resolved.")
+            val pk = primaryKeys[conflict.table]
+            if (pk != null) {
+                if (useServer) {
+                    val applied = if (conflict.deleted) {
+                        db.delete(conflict.table, "$pk = ?", arrayOf(conflict.rowId)) > 0
+                    } else {
+                        val data = runCatching { JSONObject(conflict.remoteData) }.getOrNull()
+                        data != null && writeRow(db, conflict.table, pk, conflict.rowId, data)
+                    }
+                    if (applied) {
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO sync_versions (table_name, row_id, updated_at) VALUES (?, ?, ?)",
+                            arrayOf(conflict.table, conflict.rowId, conflict.remoteAt),
+                        )
+                    }
+                    db.execSQL(
+                        "DELETE FROM sync_outbox WHERE table_name = ? AND row_id = ?",
+                        arrayOf(conflict.table, conflict.rowId),
+                    )
+                } else {
+                    val stillThere = rowJson(db, conflict.table, pk, conflict.rowId) != null
+                    db.execSQL(
+                        "INSERT OR REPLACE INTO sync_outbox (table_name, row_id, op, changed_at) VALUES (?, ?, ?, ?)",
+                        arrayOf(conflict.table, conflict.rowId, if (stillThere) "UPSERT" else "DELETE", nowIso()),
+                    )
+                }
+            }
+            db.delete("sync_conflicts", "id = ?", arrayOf(id.toString()))
+        }
+    }
+
+    private data class ConflictRow(
+        val table: String,
+        val rowId: String,
+        val remoteAt: String,
+        val deleted: Boolean,
+        val remoteData: String,
+    )
 
     /* ------------------------------------------------------------ device ids */
 
@@ -426,14 +629,8 @@ class SyncEngine @Inject constructor(
                 )
             }
         }
-        val orderSeq = db.rawQuery("SELECT value FROM settings WHERE key = 'order_seq'", null)
-            .use { if (it.moveToFirst()) it.getString(0).toLongOrNull() ?: 0L else 0L }
-        if (orderSeq < floor) {
-            db.execSQL(
-                "INSERT OR REPLACE INTO settings (key, value) VALUES ('order_seq', ?)",
-                arrayOf(floor.toString()),
-            )
-        }
+        // order_seq deliberately stays out of the block: the order number is one
+        // shop-wide sequence, so a second phone must not jump it to 1000001.
     }
 
     /* --------------------------------------------------------------- testing */
@@ -458,18 +655,21 @@ class SyncEngine @Inject constructor(
     companion object {
         private const val PUSH_CHUNK = 200
         private const val PULL_CHUNK = 300
+        /** Files are moved in small batches so one sync never feels stuck. */
+        private const val FILES_PER_SYNC = 12
+        private const val MAX_FILE_BYTES = 8 * 1024 * 1024
 
+        /** Only tables that are shared: activity_log never leaves this phone. */
         private val AUTOINCREMENT_TABLES = listOf(
             "products", "product_variants", "sale_items", "stock_movements",
             "purchase_items", "accounts", "channels", "delivery_methods",
-            "expense_categories", "activity_log",
+            "expense_categories",
         )
 
         /**
          * Every prefix that mints a text id. A prefix missing here is shared by
          * both phones, and the second phone's row silently replaces the first's.
-         * DC is kept for older shops that still hold day-close rows.
          */
-        private val TEXT_ID_PREFIXES = listOf("ORD", "PUR", "EXP", "PIN", "POU", "TRN", "PAY", "OIN", "OOU", "DC")
+        private val TEXT_ID_PREFIXES = listOf("ORD", "PUR", "EXP", "PIN", "POU", "TRN", "PAY", "OIN", "OOU")
     }
 }

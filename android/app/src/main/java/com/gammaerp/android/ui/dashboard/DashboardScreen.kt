@@ -129,7 +129,7 @@ fun DashboardScreen(
                 item(key = "nav-hint") {
                     SectionCard(title = "New: swipe between sections") {
                         Text(
-                            "Flick left or right on the dashboard, sales, products or cashflow. " +
+                            "Flick left or right on the dashboard, sales, products or ledger. " +
                                 "Purchases, expenses, courier payouts and transfers are under More (⋮).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
