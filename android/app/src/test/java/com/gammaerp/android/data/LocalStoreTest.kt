@@ -188,11 +188,43 @@ class LocalStoreTest {
         )
         assertEquals(2, store.products().first().stock)
         assertEquals(2, store.products().first().variants.single().stock)
+        // No charge was entered, so a return costs the shop nothing on this order.
         store.reverseSale(sale.id, "returned", "returned parcel")
         val returned = store.products().first()
         assertEquals(4, returned.stock)
         assertEquals(4, returned.variants.single().stock)
-        assertEquals("Courier return estimate", store.expenses().expenses.first().category)
+        assertEquals(0, store.expenses().expenses.size)
+    }
+
+    @Test
+    fun returnCourierChargeIsRecordedAsAnExpense() = runBlocking {
+        val shirt = product(stock = 3)
+        val sale = store.createSale(
+            items = listOf(shirt.id to 1), deliveryMethod = "Pathao", discountCents = 0,
+            advanceCents = 0, codCents = 2_000, deliveryChargeCents = 500,
+            note = "", customerId = null, newCustomer = NewParty(name = "Mina"),
+        )
+        store.reverseSale(sale.id, "returned", "returned parcel", returnChargeCents = 600)
+        val expense = store.expenses().expenses.single()
+        assertEquals(RETURN_COURIER_CATEGORY, expense.category)
+        assertEquals(600L, expense.netCents)
+    }
+
+    @Test
+    fun creditSalePaymentClearsTheOrderDue() = runBlocking {
+        val rice = product(price = 5_000, stock = 5)
+        val sale = store.createSale(
+            items = listOf(rice.id to 1), deliveryMethod = "Self Pickup", discountCents = 0,
+            advanceCents = 0, codCents = 0, note = "pay later", customerId = null,
+            newCustomer = NewParty(name = "Credit Customer", phone = "01700000000"),
+        )
+        assertEquals(5_000L, sale.dueCents)
+        val customer = store.customers().first { it.name == "Credit Customer" }
+        assertEquals(5_000L, customer.balanceCents)
+        store.recordSaleDue(sale.id, 5_000, "cash", 0, "settled later")
+        assertEquals(0L, store.sales().sales.first { it.id == sale.id }.dueCents)
+        assertEquals(0L, store.customers().first { it.name == "Credit Customer" }.balanceCents)
+        assertEquals(1, store.customerDetail(customer.id).payments.size)
     }
 
     @Test

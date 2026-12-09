@@ -311,7 +311,7 @@ private fun HomePage(
     }
 
     SectionCard(title = "About") {
-        Text("GammaERP 1.9.2", style = MaterialTheme.typography.bodyMedium)
+        Text("GammaERP 1.10.0", style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.height(4.dp))
         Text(
             "Works completely offline. Nothing leaves this phone unless you export a backup or link the shared shop.",

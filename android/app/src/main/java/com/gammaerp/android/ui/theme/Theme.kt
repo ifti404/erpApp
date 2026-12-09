@@ -117,26 +117,28 @@ private val BlackColors = darkColorScheme(
 )
 
 internal val GammaShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp),
 )
 
 private val base = Typography()
 
 internal val GammaTypography = base.copy(
-    headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
-    headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
-    titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, letterSpacing = (-0.2).sp),
+    displaySmall = base.displaySmall.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+    headlineMedium = base.headlineMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp),
+    headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp),
+    titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, letterSpacing = (-0.3).sp),
     titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
-    titleSmall = base.titleSmall.copy(fontWeight = FontWeight.Medium),
+    titleSmall = base.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+    bodyLarge = base.bodyLarge.copy(fontSize = 16.sp, lineHeight = 23.sp),
     bodyMedium = base.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
     bodySmall = base.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
     labelLarge = base.labelLarge.copy(fontWeight = FontWeight.Medium),
-    labelMedium = base.labelMedium.copy(letterSpacing = 0.2.sp),
-    labelSmall = base.labelSmall.copy(textAlign = TextAlign.Start),
+    labelMedium = base.labelMedium.copy(fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
+    labelSmall = base.labelSmall.copy(fontWeight = FontWeight.Medium, textAlign = TextAlign.Start),
 )
 
 @Composable
@@ -156,17 +158,18 @@ fun GammaErpTheme(
     val container = Color(if (dark) palette.darkContainer else palette.lightContainer)
     val scheme = baseScheme.copy(
         primary = primary,
-        onPrimary = Color(if (dark) 0xFF10201B else 0xFFFFFFFF),
+        onPrimary = Color(if (dark) 0xFF17121F else 0xFFFFFFFF),
         primaryContainer = container,
-        onPrimaryContainer = Color(if (dark) 0xFFF1F1F1 else 0xFF17211D),
+        onPrimaryContainer = Color(if (dark) 0xFFF3EEFA else 0xFF1B1327),
         secondary = primary,
-        onSecondary = Color(if (dark) 0xFF10201B else 0xFFFFFFFF),
+        onSecondary = Color(if (dark) 0xFF17121F else 0xFFFFFFFF),
         secondaryContainer = container,
-        onSecondaryContainer = Color(if (dark) 0xFFF1F1F1 else 0xFF17211D),
+        onSecondaryContainer = Color(if (dark) 0xFFF3EEFA else 0xFF1B1327),
         tertiary = primary,
-        onTertiary = Color(if (dark) 0xFF10201B else 0xFFFFFFFF),
+        onTertiary = Color(if (dark) 0xFF17121F else 0xFFFFFFFF),
         tertiaryContainer = container,
-        onTertiaryContainer = Color(if (dark) 0xFFF1F1F1 else 0xFF17211D),
+        onTertiaryContainer = Color(if (dark) 0xFFF3EEFA else 0xFF1B1327),
+        surfaceTint = primary,
     )
     MaterialTheme(
         colorScheme = scheme,

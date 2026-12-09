@@ -63,6 +63,21 @@ class ExpensesViewModel @Inject constructor(
         }
     }
 
+    /** Adds a category from inside the expense form and selects it at once. */
+    fun addCategory(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            try {
+                api.addExpenseCategory(clean)
+                val categories = runCatching { api.expenseCategories() }.getOrDefault(emptyList())
+                _state.update { it.copy(categories = categories, notice = "$clean added") }
+            } catch (caught: Exception) {
+                _state.update { it.copy(formError = caught.message ?: "Could not add that category.") }
+            }
+        }
+    }
+
     fun openCreate() = _state.update { it.copy(createOpen = true, editing = null, formError = null) }
 
     fun closeCreate() = _state.update { it.copy(createOpen = false, editing = null, formError = null) }

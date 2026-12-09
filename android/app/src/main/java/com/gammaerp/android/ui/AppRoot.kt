@@ -143,6 +143,9 @@ private fun SignedInApp(state: AppUiState, viewModel: AppViewModel) {
         onOpenSupplier = { id -> nav.navigate(Routes.supplier(id)) },
         onOpenProducts = { nav.navigate(Routes.products()) },
         onOpenSalesSearch = { label -> nav.navigate(Routes.sales(query = label)) },
+        onOpenPurchases = { nav.navigate(Routes.purchases()) },
+        onOpenExpenses = { nav.navigate(Routes.expenses()) },
+        onOpenLedger = { nav.selectTab(Routes.LEDGER) },
         profilePhoto = state.profilePhoto,
         dataWarning = state.dataWarning,
     )

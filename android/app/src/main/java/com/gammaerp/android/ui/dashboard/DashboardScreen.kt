@@ -101,6 +101,19 @@ fun DashboardScreen(
                 text = { Text("New") },
             )
         },
+        actions = {
+            AssistChip(
+                onClick = { showRangePicker = true },
+                label = { Text(state.range.label, style = MaterialTheme.typography.labelMedium) },
+                trailingIcon = {
+                    Icon(
+                        Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+            )
+        },
     ) { padding ->
         // Hoisted: sections play their entrance once per visit, not per scroll.
         val entrance = rememberEntranceMemory()
@@ -109,22 +122,6 @@ fun DashboardScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "range") {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    AssistChip(
-                        onClick = { showRangePicker = true },
-                        label = { Text(state.range.label, style = MaterialTheme.typography.labelMedium) },
-                        trailingIcon = {
-                            Icon(
-                                Icons.Filled.ExpandMore,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                    )
-                }
-            }
-
             if (!chrome.hintSeen) {
                 item(key = "nav-hint") {
                     SectionCard(title = "New: swipe between sections") {

@@ -214,12 +214,71 @@ class SalesViewModel @Inject constructor(
         }
     }
 
-    fun reverse(kind: String, note: String) {
+    /** Collects part or all of an order's remaining due and clears it. */
+    fun payDue(
+        sale: Sale,
+        amountCents: Long,
+        method: String,
+        chargeCents: Long,
+        accountId: Int?,
+        channelId: Int?,
+        note: String,
+        createdAt: String,
+    ) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            try {
+                val wallets = _state.value.wallets
+                val account = wallets.account(accountId)
+                val channel = wallets.channelsFor(accountId).firstOrNull { it.id == channelId }
+                api.recordSaleDue(
+                    saleId = sale.id,
+                    amountCents = amountCents,
+                    method = method,
+                    chargeCents = chargeCents,
+                    note = note,
+                    flow = com.gammaerp.android.data.local.MoneyFlow(
+                        accountId = account?.id,
+                        accountName = account?.name.orEmpty(),
+                        channelId = channel?.id,
+                        channelName = channel?.name.orEmpty(),
+                    ),
+                    createdAt = createdAt,
+                )
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        selected = null,
+                        notice = "${sale.orderLabel} payment recorded",
+                    )
+                }
+                load()
+            } catch (caught: Exception) {
+                _state.update { it.copy(busy = false, error = caught.message ?: "Could not record the payment.") }
+            }
+        }
+    }
+
+    fun reverse(kind: String, note: String, returnChargeCents: Long = 0, accountId: Int? = null, channelId: Int? = null) {
         val sale = _state.value.reverseTarget ?: return
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             try {
-                api.reverseSale(sale.id, kind, note)
+                val wallets = _state.value.wallets
+                val account = wallets.account(accountId)
+                val channel = wallets.channelsFor(accountId).firstOrNull { it.id == channelId }
+                api.reverseSale(
+                    sale.id,
+                    kind,
+                    note,
+                    returnChargeCents = returnChargeCents,
+                    flow = com.gammaerp.android.data.local.MoneyFlow(
+                        accountId = account?.id,
+                        accountName = account?.name.orEmpty(),
+                        channelId = channel?.id,
+                        channelName = channel?.name.orEmpty(),
+                    ),
+                )
                 val label = if (kind == "returned") "returned" else "voided"
                 _state.update {
                     it.copy(

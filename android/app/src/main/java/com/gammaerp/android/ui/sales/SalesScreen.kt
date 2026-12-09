@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -84,6 +85,7 @@ import com.gammaerp.android.domain.parseAmount
 import com.gammaerp.android.domain.quantityLabel
 import com.gammaerp.android.domain.receiptMessage
 import com.gammaerp.android.domain.whatsappLink
+import com.gammaerp.android.ui.components.AccountChannelFields
 import com.gammaerp.android.ui.components.AmountField
 import com.gammaerp.android.ui.components.CountField
 import com.gammaerp.android.ui.components.DropdownField
@@ -126,6 +128,7 @@ fun SalesScreen(
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var payTarget by remember { mutableStateOf<Sale?>(null) }
 
     LaunchedEffect(state.notice) {
         val notice = state.notice ?: return@LaunchedEffect
@@ -139,6 +142,7 @@ fun SalesScreen(
         floatingActionButton = {
             PrimaryFab("New sale") { onNavigate(Routes.SELL) }
         },
+        actions = { KpiModeToggle(mode = state.kpiMode, onChange = viewModel::setKpiMode) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(padding),
@@ -147,15 +151,6 @@ fun SalesScreen(
         ) {
             item(key = "kpis") {
                 Column {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Spacer(Modifier.weight(1f))
-                        KpiModeToggle(mode = state.kpiMode, onChange = viewModel::setKpiMode)
-                    }
-                    Spacer(Modifier.height(8.dp))
                     StatGrid(
                         items = state.kpis.map { kpi ->
                             StatItem(
@@ -178,40 +173,6 @@ fun SalesScreen(
                 }
             }
 
-            item(key = "search") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = state.query,
-                        onValueChange = viewModel::onQueryChange,
-                        modifier = Modifier.weight(1f).height(50.dp),
-                        singleLine = true,
-                        placeholder = { Text("Order no, phone or product") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (state.query.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onQueryChange("") }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                                }
-                            }
-                        },
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box {
-                        BadgedBox(
-                            badge = {
-                                if (state.filters.activeCount > 0) {
-                                    Badge { Text(state.filters.activeCount.toString()) }
-                                }
-                            },
-                        ) {
-                            IconButton(onClick = viewModel::openFilters) {
-                                Icon(Icons.Filled.FilterList, contentDescription = "Filters")
-                            }
-                        }
-                    }
-                }
-            }
-
             if (state.filters.activeCount > 0) {
                 item(key = "active-filters") {
                     ActiveFilterChips(
@@ -230,18 +191,32 @@ fun SalesScreen(
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         quantityLabel(state.visible.size, "order") + " shown",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (state.summary.reversedCount > 0) {
-                        Text(
-                            quantityLabel(state.summary.reversedCount, "reversed"),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (state.summary.reversedCount > 0) {
+                            Text(
+                                quantityLabel(state.summary.reversedCount, "reversed"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        BadgedBox(
+                            badge = {
+                                if (state.filters.activeCount > 0) {
+                                    Badge { Text(state.filters.activeCount.toString()) }
+                                }
+                            },
+                        ) {
+                            IconButton(onClick = viewModel::openFilters) {
+                                Icon(Icons.Filled.FilterList, contentDescription = "Filters")
+                            }
+                        }
                     }
                 }
             }
@@ -295,6 +270,20 @@ fun SalesScreen(
             onEdit = { viewModel.edit(sale) },
             onReverse = { viewModel.askReverse(sale) },
             onStatus = { viewModel.setDeliveryStatus(sale, it) },
+            onPay = { payTarget = sale },
+        )
+    }
+
+    payTarget?.let { sale ->
+        PayDueSheet(
+            sale = sale,
+            wallets = state.wallets,
+            busy = state.busy,
+            onDismiss = { payTarget = null },
+            onPay = { amount, method, charge, accountId, channelId, note, createdAt ->
+                payTarget = null
+                viewModel.payDue(sale, amount, method, charge, accountId, channelId, note, createdAt)
+            },
         )
     }
 
@@ -305,9 +294,12 @@ fun SalesScreen(
     state.reverseTarget?.let { sale ->
         ReverseSheet(
             sale = sale,
+            wallets = state.wallets,
             busy = state.busy,
             onDismiss = viewModel::cancelReverse,
-            onConfirm = { kind, note -> viewModel.reverse(kind, note) },
+            onConfirm = { kind, note, charge, accountId, channelId ->
+                viewModel.reverse(kind, note, charge, accountId, channelId)
+            },
         )
     }
 }
@@ -521,8 +513,7 @@ internal fun SaleCard(
                     text = when {
                         sale.isReversed -> if (sale.reversalKind == "returned") "Returned" else "Voided"
                         sale.dueCents > 0 -> "${money(sale.dueCents)} still due"
-                        sale.codCents > 0 && sale.payoutId == null -> "COD awaiting payout"
-                        sale.codCents > 0 -> "COD settled"
+                        sale.codCents > 0 -> "Cash on delivery"
                         else -> paymentLabel(sale.paymentMethod)
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -564,6 +555,7 @@ private fun SaleDetailSheet(
     onEdit: () -> Unit,
     onReverse: () -> Unit,
     onStatus: (DeliveryStatus) -> Unit,
+    onPay: () -> Unit,
 ) {
     val canReverse = !sale.isReversed && sale.payoutId == null
 
@@ -691,6 +683,22 @@ private fun SaleDetailSheet(
                 money(sale.profitCents),
                 valueColor = if (sale.profitCents >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             )
+        }
+
+        if (sale.dueCents > 0 && !sale.isReversed && sale.payoutId == null) {
+            Spacer(Modifier.height(12.dp))
+            SectionCard(title = "Customer owes ${money(sale.dueCents)}") {
+                Text(
+                    "This part was sold on credit. Record the payment here when the customer hands it over; " +
+                        "it goes into the ledger and clears this order's due.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = onPay, modifier = Modifier.fillMaxWidth()) {
+                    Text("Receive payment")
+                }
+            }
         }
 
         if (sale.note.isNotBlank()) {
@@ -909,22 +917,35 @@ private fun FiltersSheet(
 @Composable
 private fun ReverseSheet(
     sale: Sale,
+    wallets: WalletData,
     busy: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (kind: String, note: String) -> Unit,
+    onConfirm: (kind: String, note: String, returnChargeCents: Long, accountId: Int?, channelId: Int?) -> Unit,
 ) {
     var kind by remember { mutableStateOf("void") }
     var note by remember { mutableStateOf("") }
+    var returnCharge by remember { mutableStateOf("") }
+    var accountId by remember { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
+    var channelId by remember { mutableStateOf<Int?>(null) }
+    val returnChargeCents = parseAmount(returnCharge) ?: 0L
 
     FormSheet(
         title = "Close ${sale.orderLabel}",
         onDismiss = onDismiss,
         primaryLabel = if (kind == "returned") "Confirm return" else "Delete / cancel order",
-        onPrimary = { onConfirm(kind, note.trim()) },
+        onPrimary = {
+            onConfirm(
+                kind,
+                note.trim(),
+                if (kind == "returned") returnChargeCents else 0L,
+                accountId,
+                channelId,
+            )
+        },
         busy = busy,
     ) {
         Text(
-            "Every item goes back into stock and ${sale.orderLabel} stops counting in revenue and profit. Money already collected stays on the customer's record. A return records an estimated courier cost using the order delivery charge; add an expense adjustment if the courier charged a different amount.",
+            "Every item goes back into stock and ${sale.orderLabel} stops counting in revenue and profit. Money already collected stays on the customer's record.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -942,6 +963,35 @@ private fun ReverseSheet(
                 label = { Text("Returned") },
             )
         }
+        if (kind == "returned") {
+            Spacer(Modifier.height(14.dp))
+            AmountField(
+                label = "Return courier charge",
+                value = returnCharge,
+                onValueChange = { returnCharge = it },
+                hint = "Leave blank if the customer paid the return charge.",
+            )
+            if (returnChargeCents > 0) {
+                Spacer(Modifier.height(10.dp))
+                AccountChannelFields(
+                    wallets = wallets,
+                    accountId = accountId,
+                    channelId = channelId,
+                    onAccount = {
+                        accountId = it
+                        channelId = null
+                    },
+                    onChannel = { channelId = it },
+                    accountLabel = "Return charge paid from",
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Saved as an expense (${com.gammaerp.android.data.RETURN_COURIER_CATEGORY}) and counted with courier payouts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(
             value = note,
@@ -956,6 +1006,97 @@ private fun ReverseSheet(
             "Orders already settled in a courier payout cannot be reversed.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** Collects the rest of a credit order and clears its due. */
+@Composable
+private fun PayDueSheet(
+    sale: Sale,
+    wallets: WalletData,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onPay: (Long, String, Long, Int?, Int?, String, String) -> Unit,
+) {
+    var amount by remember(sale.id) {
+        mutableStateOf(String.format(java.util.Locale.US, "%.2f", sale.dueCents / 100.0))
+    }
+    var method by remember(sale.id) { mutableStateOf("cash") }
+    var charge by remember(sale.id) { mutableStateOf("") }
+    var note by remember(sale.id) { mutableStateOf("") }
+    var accountId by remember(sale.id, wallets) { mutableStateOf<Int?>(wallets.accounts.firstOrNull()?.id) }
+    var channelId by remember(sale.id) { mutableStateOf<Int?>(null) }
+    var createdAt by remember(sale.id) { mutableStateOf(java.time.Instant.now().toString()) }
+
+    val amountCents = (parseAmount(amount) ?: 0L).coerceIn(0L, sale.dueCents)
+    val chargeCents = parseAmount(charge) ?: 0L
+    val needsAccount = wallets.accounts.isNotEmpty() && wallets.account(accountId) == null
+
+    FormSheet(
+        title = "Payment for ${sale.orderLabel}",
+        onDismiss = onDismiss,
+        primaryLabel = "Record payment",
+        onPrimary = {
+            onPay(amountCents, method, chargeCents, accountId, channelId, note.trim(), createdAt)
+        },
+        primaryEnabled = amountCents > 0 && !needsAccount && !busy,
+        busy = busy,
+    ) {
+        TransactionDateTimeField(createdAt, onChange = { createdAt = it })
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "${sale.displayName} still owes ${money(sale.dueCents)}.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        AmountField(label = "Amount received", value = amount, onValueChange = { amount = it })
+        Spacer(Modifier.height(12.dp))
+        FieldLabel("Paid by")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("cash" to "Cash", "transfer" to "Transfer").forEach { (value, label) ->
+                FilterChip(
+                    selected = method == value,
+                    onClick = { method = value },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        AccountChannelFields(
+            wallets = wallets,
+            accountId = accountId,
+            channelId = channelId,
+            onAccount = {
+                accountId = it
+                channelId = null
+            },
+            onChannel = { channelId = it },
+            accountLabel = "Money goes into",
+        )
+        Spacer(Modifier.height(12.dp))
+        AmountField(
+            label = "Channel charge",
+            value = charge,
+            onValueChange = { charge = it },
+            hint = "Optional fee the account took out of this payment.",
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            label = { Text("Note") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        KeyValueRow("Order due", money(sale.dueCents))
+        KeyValueRow("Paying now", money(amountCents))
+        KeyValueRow(
+            "Still due after this",
+            money((sale.dueCents - amountCents).coerceAtLeast(0)),
+            emphasize = true,
         )
     }
 }

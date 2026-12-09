@@ -152,6 +152,7 @@ fun ScreenScaffold(
     onBack: (() -> Unit)? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     floatingActionButton: @Composable () -> Unit = {},
+    /** The page's own controls; they sit between sync and search. */
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -186,10 +187,12 @@ fun ScreenScaffold(
                     }
                 },
                 actions = {
+                    // Left to right: sync, the page's controls, search, balance.
+                    // The balance is last, so it always sits at the right edge.
                     SyncTopButton()
-                    BalanceTopButton()
                     actions()
                     com.gammaerp.android.ui.search.SearchActionButton()
+                    BalanceTopButton()
                 },
             )
         },
@@ -343,7 +346,7 @@ fun SectionCard(
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
         Column(Modifier.padding(contentPadding)) {

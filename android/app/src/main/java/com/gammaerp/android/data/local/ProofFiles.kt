@@ -24,6 +24,23 @@ object ProofFiles {
     fun exists(context: Context, name: String): Boolean =
         name.isNotBlank() && file(context, name).isFile
 
+    /** A record may hold several proofs; the column stores their names with commas. */
+    fun names(value: String): List<String> =
+        value.split(',').map { it.trim() }.filter { it.isNotBlank() }
+
+    /** Opens the first proof of a record. */
+    fun openFirst(context: Context, value: String): Boolean =
+        names(value).any { open(context, it) }
+
+    fun summary(value: String): String {
+        val count = names(value).size
+        return when {
+            count == 0 -> ""
+            count == 1 -> "View payment proof"
+            else -> "View $count payment proofs"
+        }
+    }
+
     /** Copies the picked document into the app folder and returns its new file name. */
     fun import(context: Context, uri: Uri): String {
         val mime = context.contentResolver.getType(uri).orEmpty()

@@ -29,6 +29,9 @@ import javax.inject.Singleton
  * Version 13 gives every delivery method a group (Courier, Pickup, Home delivery,
  * Other) and snapshots the group onto each order. It also adds the local tables a
  * sync needs: conflicts to choose between, and which files have been uploaded.
+ *
+ * Version 14 links a payment to the order whose due it settled, so a credit
+ * payment no longer has to be recognised by the text of its note.
  */
 @Singleton
 class ShopDatabase @Inject constructor(
@@ -128,6 +131,11 @@ class ShopDatabase @Inject constructor(
             }
             runCatching { db.execSQL("DELETE FROM sync_outbox WHERE table_name = 'day_closes'") }
         }
+        if (oldVersion < 14) {
+            COLUMNS_V14.forEach { (table, columns) ->
+                columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
+            }
+        }
         if (oldVersion < 13) {
             COLUMNS_V13.forEach { (table, columns) ->
                 columns.forEach { column -> runCatching { db.execSQL("ALTER TABLE $table ADD COLUMN $column") } }
@@ -168,7 +176,7 @@ class ShopDatabase @Inject constructor(
 
     companion object {
         const val NAME = "gammaerp.db"
-        const val VERSION = 13
+        const val VERSION = 14
 
         /**
          * Everything the two phones share. Each entry is a table and the column
@@ -310,6 +318,11 @@ class ShopDatabase @Inject constructor(
             "sales" to listOf("tracking_id TEXT NOT NULL DEFAULT ''"),
             "purchases" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
             "expenses" to listOf("proof_path TEXT NOT NULL DEFAULT ''"),
+        )
+
+        /** Version 14: a payment records the order whose due it cleared. */
+        private val COLUMNS_V14 = listOf(
+            "payments" to listOf("sale_id TEXT NOT NULL DEFAULT ''"),
         )
 
         /** Version 13: a group on each delivery method, snapshotted onto each order. */
@@ -579,6 +592,7 @@ class ShopDatabase @Inject constructor(
             """CREATE TABLE IF NOT EXISTS payments (
                  id TEXT PRIMARY KEY,
                  customer_id INTEGER NOT NULL,
+                 sale_id TEXT NOT NULL DEFAULT '',
                  amount_cents INTEGER NOT NULL,
                  method TEXT NOT NULL DEFAULT 'cash',
                  charge_cents INTEGER NOT NULL DEFAULT 0,

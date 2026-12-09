@@ -33,6 +33,7 @@ import com.gammaerp.android.data.CourierDayLine
 import com.gammaerp.android.data.DaySummary
 import com.gammaerp.android.data.ProfileInfo
 import com.gammaerp.android.data.PurchaseLineInput
+import com.gammaerp.android.data.RETURN_COURIER_CATEGORY
 import com.gammaerp.android.data.SearchHit
 import com.gammaerp.android.data.PurchasesPage
 import com.gammaerp.android.data.Receivables
@@ -635,7 +636,9 @@ class LocalStore @Inject constructor(
         val receivable = loadReceivables(db)[id]
 
         val active = sales.filter { it.reversedAt == null }
-        val pool = payments.sumOf { it.amountCents }
+        // An order payment already raised that sale's advance, so it must not be
+        // pooled onto the remaining dues a second time.
+        val pool = payments.filter { it.saleId.isBlank() }.sumOf { it.amountCents }
         var left = pool
         val outstanding = mutableMapOf<String, Long>()
         active.filter { it.dueCents > 0 }
@@ -680,6 +683,53 @@ class LocalStore @Inject constructor(
             put("created_at", transactionTimestamp(createdAt))
         }
         db.insertOrThrow("payments", null, values)
+    }
+
+    /**
+     * Records money collected against one order's remaining due. The payment is a
+     * normal customer payment (so it shows in the customer's history and the
+     * ledger), and the order's advance rises so its due clears.
+     */
+    suspend fun recordSaleDue(
+        saleId: String,
+        amountCents: Long,
+        method: String = "cash",
+        chargeCents: Long = 0,
+        note: String = "",
+        flow: MoneyFlow = MoneyFlow(),
+        createdAt: String? = null,
+    ) = write { db ->
+        val sale = db.rawQuery("SELECT * FROM sales WHERE id = ?", arrayOf(saleId)).use { cursor ->
+            if (cursor.moveToFirst()) cursor.toSale() else null
+        } ?: throw StoreException("Order not found.")
+        if (sale.isReversed) throw StoreException("A closed order has no due to collect.")
+        if (sale.dueCents <= 0) throw StoreException("${sale.orderLabel} has nothing left to collect.")
+        if (amountCents <= 0) throw StoreException("Enter an amount greater than zero.")
+        val paid = minOf(amountCents, sale.dueCents)
+        var customerId = sale.customerId
+        if (customerId == null) {
+            customerId = insertCustomer(db, sale.displayName, sale.customerPhone, sale.customerAddress)
+            db.execSQL("UPDATE sales SET customer_id = ? WHERE id = ?", arrayOf<Any?>(customerId, saleId))
+        }
+        val values = ContentValues().apply {
+            put("id", nextTransactionId(db, "PIN", "payments"))
+            put("customer_id", customerId)
+            put("sale_id", saleId)
+            put("amount_cents", paid)
+            put("method", method.trim().take(20).ifBlank { "cash" })
+            put("charge_cents", maxOf(0, chargeCents))
+            putFlow(flow)
+            put("note", ("For ${sale.orderLabel}" +
+                note.trim().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()).take(160))
+            put("created_at", transactionTimestamp(createdAt))
+        }
+        db.insertOrThrow("payments", null, values)
+        db.execSQL(
+            "UPDATE sales SET advance_cents = advance_cents + ? WHERE id = ?",
+            arrayOf<Any?>(paid, saleId),
+        )
+        logActivity(db, "payment", "sale", saleId, "Collected ${money(paid)}")
+        paid
     }
 
     suspend fun suppliers(): List<Supplier> = read { db ->
@@ -1153,7 +1203,14 @@ class LocalStore @Inject constructor(
         return db.insertOrThrow("customers", null, values).toInt()
     }
 
-    suspend fun reverseSale(id: String, kind: String, note: String) = write { db ->
+    suspend fun reverseSale(
+        id: String,
+        kind: String,
+        note: String,
+        /** What the shop paid the courier to bring this parcel back, 0 if nothing. */
+        returnChargeCents: Long = 0,
+        flow: MoneyFlow = MoneyFlow(),
+    ) = write { db ->
         val sale = db.rawQuery(
             "SELECT * FROM sales WHERE id = ?",
             arrayOf(id),
@@ -1199,19 +1256,23 @@ class LocalStore @Inject constructor(
                 now = now,
             )
         }
-        if (reversalKind == "returned" && sale.deliveryChargeCents > 0) {
+        // A return sometimes costs the shop the courier charge; the customer
+        // pays it the rest of the time, in which case nothing is recorded.
+        if (reversalKind == "returned" && returnChargeCents > 0) {
             val returnCost = ContentValues().apply {
                 put("id", nextTransactionId(db, "EXP", "expenses"))
                 put("created_at", now)
-                put("category", "Courier return estimate")
-                put("amount_cents", sale.deliveryChargeCents)
+                put("category", RETURN_COURIER_CATEGORY)
+                put("amount_cents", returnChargeCents)
                 put("discount_cents", 0)
                 put("charge_cents", 0)
-                putNull("account_id")
-                put("account_name", "")
-                putNull("channel_id")
-                put("channel_name", "")
-                put("note", "Estimated return delivery cost for ${sale.orderLabel}")
+                putFlow(flow)
+                put(
+                    "note",
+                    "Return charge for ${sale.orderLabel}" +
+                        sale.deliveryMethod.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty() +
+                        note.trim().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                )
             }
             db.insertOrThrow("expenses", null, returnCost)
         }
@@ -1744,10 +1805,15 @@ class LocalStore @Inject constructor(
                 orders = settledOrders[cursor.text("id")].orEmpty(),
             )
         }
+        val returnCharges = db.rawQuery(
+            "SELECT COALESCE(SUM(amount_cents - discount_cents + charge_cents), 0) FROM expenses WHERE category = ?",
+            arrayOf(RETURN_COURIER_CATEGORY),
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else 0L }
         CourierData(
             awaiting = awaiting,
             methods = buckets.values.sortedByDescending { it.codCents },
             payouts = payouts,
+            returnChargesCents = returnCharges,
         )
     }
 
@@ -2012,9 +2078,10 @@ class LocalStore @Inject constructor(
                       customer_phone, total_cents, delivery_status
                FROM sales
                WHERE customer_name LIKE ? OR customer_phone LIKE ? OR id LIKE ?
-                     OR CAST(order_no AS TEXT) LIKE ? OR payout_ref LIKE ?
-               ORDER BY created_at DESC, id DESC LIMIT 8""",
-            arrayOf(like, like, like, like, like),
+                     OR CAST(order_no AS TEXT) LIKE ? OR payout_ref LIKE ? OR tracking_id LIKE ?
+                     OR id IN (SELECT sale_id FROM sale_items WHERE name LIKE ?)
+               ORDER BY created_at DESC, id DESC LIMIT 10""",
+            arrayOf(like, like, like, like, like, like, like),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val orderNo = cursor.getInt(1)
@@ -2064,6 +2131,49 @@ class LocalStore @Inject constructor(
                     id = cursor.getString(0),
                     title = cursor.getString(1),
                     subtitle = cursor.getString(2).orEmpty() + " · " + cursor.getInt(3) + " in stock",
+                )
+            }
+        }
+        db.rawQuery(
+            "SELECT id, supplier_name, total_cents, paid_cents, created_at FROM purchases WHERE id LIKE ? OR supplier_name LIKE ? OR note LIKE ? ORDER BY created_at DESC LIMIT 6",
+            arrayOf(like, like, like),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val due = maxOf(0, cursor.getLong(2) - cursor.getLong(3))
+                hits += SearchHit(
+                    kind = "purchase",
+                    id = cursor.getString(0),
+                    title = "Purchase " + cursor.getString(0),
+                    subtitle = cursor.getString(1).ifBlank { "Supplier not recorded" } + " · " +
+                        money(cursor.getLong(2)) + if (due > 0) " · ${money(due)} owed" else " · paid",
+                )
+            }
+        }
+        db.rawQuery(
+            "SELECT id, category, amount_cents, discount_cents, charge_cents, note, created_at FROM expenses WHERE id LIKE ? OR category LIKE ? OR note LIKE ? ORDER BY created_at DESC LIMIT 6",
+            arrayOf(like, like, like),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                hits += SearchHit(
+                    kind = "expense",
+                    id = cursor.getString(0),
+                    title = cursor.getString(1).ifBlank { "Expense" },
+                    subtitle = money(cursor.getLong(2) - cursor.getLong(3) + cursor.getLong(4)) +
+                        cursor.getString(5).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                )
+            }
+        }
+        db.rawQuery(
+            "SELECT id, direction, amount_cents, note FROM other_payments WHERE id LIKE ? OR note LIKE ? ORDER BY created_at DESC LIMIT 4",
+            arrayOf(like, like),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                hits += SearchHit(
+                    kind = "ledger",
+                    id = cursor.getString(0),
+                    title = if (cursor.getString(1).equals("IN", true)) "Money in" else "Money out",
+                    subtitle = money(cursor.getLong(2)) +
+                        cursor.getString(3).takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                 )
             }
         }
@@ -2759,7 +2869,7 @@ class LocalStore @Inject constructor(
             Triple(cursor.int("customer_id"), cursor.long("due_cents"), cursor.text("created_at"))
         }
         val payments = db.rawQuery(
-            "SELECT customer_id, amount_cents FROM payments ORDER BY created_at ASC, id ASC",
+            "SELECT customer_id, amount_cents FROM payments WHERE sale_id = '' ORDER BY created_at ASC, id ASC",
         ).rows { cursor -> cursor.int("customer_id") to cursor.long("amount_cents") }
 
         val pools = mutableMapOf<Int, Long>()
@@ -2835,7 +2945,7 @@ class LocalStore @Inject constructor(
         BackupTable(
             "payments",
             listOf(
-                "id", "customer_id", "amount_cents", "method", "charge_cents", "account_id", "account_name",
+                "id", "customer_id", "sale_id", "amount_cents", "method", "charge_cents", "account_id", "account_name",
                 "channel_id", "channel_name", "note", "created_at",
             ),
             setOf("customer_id", "amount_cents", "charge_cents", "account_id", "channel_id"),
@@ -3002,6 +3112,7 @@ class LocalStore @Inject constructor(
 
     private fun Cursor.toPayment(): Payment = Payment(
         id = text("id"),
+        saleId = textOrNull("sale_id").orEmpty(),
         amountCents = long("amount_cents"),
         method = text("method").ifBlank { "cash" },
         chargeCents = long("charge_cents"),

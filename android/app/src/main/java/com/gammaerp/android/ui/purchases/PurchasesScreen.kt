@@ -206,41 +206,70 @@ fun PurchasesScreen(
 private fun PurchaseCard(purchase: Purchase, onClick: () -> Unit) {
     val context = LocalContext.current
     Card(
+        onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).pressScale(),
+        modifier = Modifier.fillMaxWidth().pressScale(),
     ) {
         Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    purchase.id,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                CopyIconButton(purchase.id, "Purchase ID")
+                Spacer(Modifier.weight(1f))
+                Text(
+                    formatDateTime(purchase.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.Top) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        purchase.items.joinToString(", ") { "${it.name} × ${it.qty}" }.ifBlank { "Purchase" },
-                        style = MaterialTheme.typography.titleSmall,
+                        purchase.supplierName.ifBlank { "Supplier not recorded" },
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        purchase.items.joinToString(", ") { "${it.name} × ${it.qty}" }
+                            .ifBlank { "No items stored" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${purchase.id} · ${formatDateTime(purchase.createdAt)}" +
-                                if (purchase.supplierName.isNotBlank()) " · ${purchase.supplierName}" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        CopyIconButton(purchase.id, "Purchase ID")
-                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
-                    Text(money(purchase.totalCents), style = MaterialTheme.typography.titleSmall)
                     if (purchase.dueCents > 0) {
                         StatusChip("${money(purchase.dueCents)} owed", Tone.WARNING)
                     } else {
                         StatusChip("Paid", Tone.SUCCESS)
                     }
                 }
+            }
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (purchase.dueCents > 0) {
+                        "Paid ${money(purchase.paidCents)} of ${money(purchase.totalCents)}"
+                    } else {
+                        "Paid in full"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(money(purchase.totalCents), style = MaterialTheme.typography.titleMedium)
             }
             FlowPills(
                 accountName = purchase.accountName,
@@ -257,11 +286,11 @@ private fun PurchaseCard(purchase: Purchase, onClick: () -> Unit) {
             }
             if (purchase.proofPath.isNotBlank()) {
                 TextButton(onClick = {
-                    if (!ProofFiles.open(context, purchase.proofPath)) {
+                    if (!ProofFiles.openFirst(context, purchase.proofPath)) {
                         Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
                     }
                 }) {
-                    Text("View payment proof")
+                    Text(ProofFiles.summary(purchase.proofPath))
                 }
             }
         }
@@ -560,10 +589,10 @@ private fun PurchaseDetailSheet(
         if (purchase.note.isNotBlank()) KeyValueRow("Note", purchase.note)
         if (purchase.proofPath.isNotBlank()) {
             TextButton(onClick = {
-                if (!ProofFiles.open(context, purchase.proofPath)) {
+                if (!ProofFiles.openFirst(context, purchase.proofPath)) {
                     Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
                 }
-            }) { Text("View payment proof") }
+            }) { Text(ProofFiles.summary(purchase.proofPath)) }
         }
     }
 }

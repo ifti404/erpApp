@@ -78,6 +78,8 @@ import kotlinx.coroutines.launch
 data class LedgerUiState(
     val entries: List<CashflowEntry> = emptyList(),
     val wallets: WalletData = WalletData(),
+    /** What the money accounts held before the first recorded entry. */
+    val openingCents: Long = 0,
     val busy: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
@@ -105,7 +107,14 @@ class LedgerViewModel @Inject constructor(private val store: LocalStore) : ViewM
             try {
                 val entries = store.cashflow()
                 val wallets = runCatching { store.wallets() }.getOrDefault(WalletData())
-                _state.update { it.copy(entries = entries, wallets = wallets, error = null) }
+                _state.update {
+                    it.copy(
+                        entries = entries,
+                        wallets = wallets,
+                        openingCents = wallets.accounts.sumOf { account -> account.openingCents },
+                        error = null,
+                    )
+                }
             } catch (caught: Exception) {
                 _state.update { it.copy(error = caught.message ?: "Could not load the ledger.") }
             }
@@ -314,6 +323,12 @@ fun LedgerScreen(viewModel: LedgerViewModel = hiltViewModel()) {
                             "transfers not counted",
                             if (netCents >= 0) Tone.SUCCESS else Tone.DANGER,
                         ),
+                        StatItem(
+                            "Opening balance",
+                            money(state.openingCents),
+                            quantityLabel(state.wallets.accounts.size, "account"),
+                            Tone.INFO,
+                        ),
                     ),
                 )
             }
@@ -348,6 +363,39 @@ fun LedgerScreen(viewModel: LedgerViewModel = hiltViewModel()) {
                 }
             }
             if (shown.isEmpty()) item { EmptyState("No transactions match these filters.") }
+            if (state.openingCents > 0) {
+                item(key = "opening-balance") {
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        ),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Opening balance",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Text(
+                                    state.wallets.accounts.joinToString(" · ") { it.name },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                )
+                            }
+                            Text(
+                                "+" + money(state.openingCents),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
             items(shown, key = { "${it.kind}:${it.id}" }) { entry ->
                 Card(
                     Modifier.fillMaxWidth().clickable { selected = entry }.pressScale(),

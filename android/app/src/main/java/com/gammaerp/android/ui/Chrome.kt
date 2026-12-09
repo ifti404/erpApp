@@ -44,6 +44,9 @@ data class AppChrome(
     val onOpenSupplier: (Int) -> Unit = {},
     val onOpenProducts: () -> Unit = {},
     val onOpenSalesSearch: (String) -> Unit = {},
+    val onOpenPurchases: () -> Unit = {},
+    val onOpenExpenses: () -> Unit = {},
+    val onOpenLedger: () -> Unit = {},
 )
 
 val LocalAppChrome = staticCompositionLocalOf { AppChrome() }

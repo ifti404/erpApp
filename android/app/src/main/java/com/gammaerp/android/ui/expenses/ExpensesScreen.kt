@@ -59,6 +59,7 @@ import com.gammaerp.android.ui.components.EmptyState
 import com.gammaerp.android.ui.components.ErrorState
 import com.gammaerp.android.ui.components.FormSheet
 import com.gammaerp.android.ui.components.CopyIconButton
+import com.gammaerp.android.ui.components.ReloadOnResume
 import com.gammaerp.android.ui.components.KeyValueRow
 import com.gammaerp.android.ui.components.LoadingState
 import com.gammaerp.android.ui.components.pressScale
@@ -74,6 +75,8 @@ fun ExpensesScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    // A category added in Settings, or on this sheet, shows as soon as we return.
+    ReloadOnResume(viewModel::load)
     var categoryFilter by remember { mutableStateOf("All") }
     val categories = listOf("All") + state.page.expenses.map { it.category }.distinct().sorted()
     val shown = if (categoryFilter == "All") state.page.expenses else state.page.expenses.filter { it.category == categoryFilter }
@@ -137,47 +140,64 @@ fun ExpensesScreen(
             items(shown, key = { it.id }) { expense ->
                 val context = LocalContext.current
                 Card(
+                    onClick = { viewModel.openDetail(expense) },
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                     elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.openDetail(expense) }
-                        .pressScale(),
+                    modifier = Modifier.fillMaxWidth().pressScale(),
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(expense.category, style = MaterialTheme.typography.titleSmall)
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "${expense.id} · ${formatDateTime(expense.createdAt)}" +
-                                        if (expense.note.isNotBlank()) " · ${expense.note}" else "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                CopyIconButton(expense.id, "Expense ID")
-                            }
-                            FlowPills(
-                                accountName = expense.accountName,
-                                channelName = expense.channelName,
-                                chargeCents = expense.chargeCents,
+                    Column(Modifier.padding(14.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                expense.id,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
                             )
-                            if (expense.proofPath.isNotBlank()) {
-                                TextButton(onClick = {
-                                    if (!ProofFiles.open(context, expense.proofPath)) {
-                                        Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
-                                    }
-                                }) {
-                                    Text("View payment proof")
+                            CopyIconButton(expense.id, "Expense ID")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                formatDateTime(expense.createdAt),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.Top) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    expense.category,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                )
+                                if (expense.note.isNotBlank()) {
+                                    Text(
+                                        expense.note,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                    )
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
+                            Text(money(expense.netCents), style = MaterialTheme.typography.titleMedium)
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(money(expense.netCents), style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(8.dp))
+                        FlowPills(
+                            accountName = expense.accountName.ifBlank { "Account not recorded" },
+                            channelName = expense.channelName,
+                            chargeCents = expense.chargeCents,
+                        )
+                        val proofNames = ProofFiles.names(expense.proofPath)
+                        if (proofNames.isNotEmpty()) {
+                            TextButton(onClick = {
+                                if (!ProofFiles.openFirst(context, expense.proofPath)) {
+                                    Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
+                                }
+                            }) {
+                                Text(ProofFiles.summary(expense.proofPath))
+                            }
+                        }
                     }
                 }
             }
@@ -200,6 +220,7 @@ fun ExpensesScreen(
             busy = state.busy,
             formError = state.formError,
             onDismiss = viewModel::closeCreate,
+            onAddCategory = viewModel::addCategory,
             onSave = { category, amount, note, discount, charge, accountId, channelId, createdAt, proof ->
                 if (state.editing == null) {
                     viewModel.create(category, amount, note, discount, charge, accountId, channelId, createdAt, proof)
@@ -238,10 +259,10 @@ private fun ExpenseDetailSheet(
         if (expense.note.isNotBlank()) KeyValueRow("Note", expense.note)
         if (expense.proofPath.isNotBlank()) {
             TextButton(onClick = {
-                if (!ProofFiles.open(context, expense.proofPath)) {
+                if (!ProofFiles.openFirst(context, expense.proofPath)) {
                     Toast.makeText(context, "No app on this phone can open that proof.", Toast.LENGTH_SHORT).show()
                 }
-            }) { Text("View payment proof") }
+            }) { Text(ProofFiles.summary(expense.proofPath)) }
         }
     }
 }
@@ -254,10 +275,16 @@ private fun ExpenseSheet(
     busy: Boolean,
     formError: String?,
     onDismiss: () -> Unit,
+    onAddCategory: (String) -> Unit,
     onSave: (String, Long, String, Long, Long, Int?, Int?, String, String) -> Unit,
 ) {
-    var category by remember(editing, categories) {
+    var category by remember(editing) {
         mutableStateOf(editing?.category ?: categories.firstOrNull().orEmpty())
+    }
+    var newCategory by remember { mutableStateOf("") }
+    // The list can arrive after the sheet opens; pick the first saved category then.
+    LaunchedEffect(categories) {
+        if (category.isBlank()) category = categories.firstOrNull().orEmpty()
     }
     var amount by remember(editing) {
         mutableStateOf(editing?.let { com.gammaerp.android.domain.plainAmount(it.amountCents) }.orEmpty())
@@ -312,10 +339,34 @@ private fun ExpenseSheet(
         DropdownField(
             label = "Category",
             options = categories,
-            selected = category,
+            selected = category.takeIf { it.isNotBlank() },
             optionLabel = { it },
             onSelect = { category = it },
         )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = newCategory,
+                onValueChange = { newCategory = it },
+                label = { Text("New category") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = {
+                    val name = newCategory.trim()
+                    if (name.isNotBlank()) {
+                        onAddCategory(name)
+                        category = name
+                        newCategory = ""
+                    }
+                },
+                enabled = newCategory.isNotBlank(),
+            ) { Text("Add") }
+        }
         Spacer(Modifier.height(12.dp))
         AmountField(label = "Amount", value = amount, onValueChange = { amount = it })
         Spacer(Modifier.height(10.dp))

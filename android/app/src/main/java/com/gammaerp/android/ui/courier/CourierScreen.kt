@@ -102,6 +102,12 @@ fun CourierScreen(
                                 if (data.methods.isEmpty()) Tone.NEUTRAL else Tone.WARNING,
                             ),
                             StatItem("Payouts recorded", data.payouts.size.toString(), "most recent first"),
+                            StatItem(
+                                "Return charges paid",
+                                money(data.returnChargesCents),
+                                "also kept as an expense",
+                                if (data.returnChargesCents > 0) Tone.INFO else Tone.NEUTRAL,
+                            ),
                         ),
                     )
                 }

@@ -14,17 +14,22 @@ enum class ThemeMode(val label: String) {
 }
 
 enum class ColorPalette(val label: String, val lightPrimary: Long, val lightContainer: Long, val darkPrimary: Long, val darkContainer: Long) {
-    TEAL("Jade", 0xFF0E6C58, 0xFFA9F2DF, 0xFF8DD5C3, 0xFF005141),
-    INDIGO("Indigo", 0xFF4F5DA8, 0xFFDDE0FF, 0xFFBEC4FF, 0xFF363F82),
-    TERRACOTTA("Terracotta", 0xFF9A452C, 0xFFFFDBCE, 0xFFFFB59D, 0xFF78301B),
-    FOREST("Forest", 0xFF496323, 0xFFD5E9B4, 0xFFB9D98E, 0xFF354B13);
+    INDIGO("Violet", 0xFF6C4CE0, 0xFFE7DEFF, 0xFFCBBEFF, 0xFF4C3583),
+    TEAL("Mint", 0xFF0E9F83, 0xFFB8F2E4, 0xFF7FE0CB, 0xFF005143),
+    OCEAN("Ocean", 0xFF2B6CD4, 0xFFD6E3FF, 0xFFA9C7FF, 0xFF0A3E8C),
+    TERRACOTTA("Coral", 0xFFE2543F, 0xFFFFDAD2, 0xFFFFB4A3, 0xFF7A2317),
+    FOREST("Lime", 0xFF4C7A16, 0xFFE3F4C4, 0xFFC4E894, 0xFF2C4A05),
+    ROSE("Rose", 0xFFC2185B, 0xFFFFD9E2, 0xFFFFB1C8, 0xFF6E0032);
 
     companion object {
-        fun fromKey(key: String?): ColorPalette = entries.firstOrNull { it.name == key } ?: TEAL
+        fun fromKey(key: String?): ColorPalette = entries.firstOrNull { it.name == key } ?: INDIGO
     }
 }
 
 enum class KpiMode { COUNT, AMOUNT }
+
+/** Expense category used when a return costs the shop the courier charge. */
+const val RETURN_COURIER_CATEGORY = "Courier return charge"
 
 enum class SalesRange(val wire: String, val label: String) {
     ALL("all", "All time"),
@@ -365,6 +370,8 @@ data class SalesPage(
 
 data class Payment(
     val id: String = "",
+    /** The order whose due this payment cleared; blank for a general customer payment. */
+    val saleId: String = "",
     val amountCents: Long = 0,
     val method: String = "cash",
     val note: String = "",
@@ -521,6 +528,8 @@ data class CourierData(
     val awaiting: List<Sale> = emptyList(),
     val methods: List<CourierMethod> = emptyList(),
     val payouts: List<CourierPayout> = emptyList(),
+    /** Return charges the shop paid its couriers, also kept as expenses. */
+    val returnChargesCents: Long = 0,
 )
 
 /* ---------------------------------------------------------------- dashboard */
